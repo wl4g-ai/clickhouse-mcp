@@ -65,7 +65,12 @@ func Open(ctx context.Context, cfg Config) (*Client, error) {
 			Username: cfg.Username,
 			Password: cfg.Password,
 		},
+		// readonly=2 is the real boundary: rejects writes server-side
+		// while still letting us send our own settings (readonly=1
+		// would block them). The gateway validator in internal/safety
+		// is just a fast/readable first line of defense.
 		Settings: clickhouse.Settings{
+			"readonly":           2,
 			"max_execution_time": int(timeout.Seconds()),
 		},
 		DialTimeout: 10 * time.Second,
