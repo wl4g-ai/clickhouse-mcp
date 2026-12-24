@@ -1,4 +1,4 @@
-.PHONY: build test test-race vet fmt lint cover docker clean help
+.PHONY: build test test-race test-e2e vet fmt lint cover docker clean help
 
 GO       ?= go
 BIN      ?= mcp-clickhouse
@@ -11,6 +11,7 @@ help:
 	@echo "  build       Build the binary at ./$(BIN)"
 	@echo "  test        Run unit tests"
 	@echo "  test-race   Run unit tests with the race detector"
+	@echo "  test-e2e    Run the JDBC HTTPS use case with ClickHouse in Docker"
 	@echo "  vet         go vet ./..."
 	@echo "  fmt         go fmt ./..."
 	@echo "  lint        Run golangci-lint"
@@ -26,6 +27,9 @@ test:
 
 test-race:
 	$(GO) test -race -count=1 ./...
+
+test-e2e:
+	python3 -B use-cases/customer-growth-analytics/runner.py
 
 vet:
 	$(GO) vet ./...

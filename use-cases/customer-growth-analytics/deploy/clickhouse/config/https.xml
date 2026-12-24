@@ -1,0 +1,14 @@
+<clickhouse>
+    <https_port>8443</https_port>
+    <openSSL>
+        <server>
+            <certificateFile>/opt/e2e/server.crt</certificateFile>
+            <privateKeyFile>/opt/e2e/server.key</privateKeyFile>
+        </server>
+    </openSSL>
+    <background_schedule_pool_size>8</background_schedule_pool_size>
+    <max_server_memory_usage>402653184</max_server_memory_usage>
+    <logger>
+        <level>warning</level>
+    </logger>
+</clickhouse>

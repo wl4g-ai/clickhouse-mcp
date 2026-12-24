@@ -50,6 +50,14 @@ export CLICKHOUSE_PASSWORD=
 export MCP_MODE=readonly
 ```
 
+For a ClickHouse HTTPS endpoint, set `CLICKHOUSE_URL` to its JDBC URL:
+
+```bash
+export CLICKHOUSE_URL='jdbc:clickhouse:https://clickhouse.example.com:8443/analytics'
+```
+
+JDBC URLs default to port `8443` for HTTPS and `8123` for HTTP. Specify the port if your endpoint uses a different one, such as `443` for an HTTPS gateway. HTTPS verifies the server certificate. The optional database path and the `user`, `password`, and `database` query parameters supply connection defaults. Nonempty `CLICKHOUSE_USERNAME`, `CLICKHOUSE_PASSWORD`, and `CLICKHOUSE_DATABASE` values take precedence.
+
 ### Connect to Claude Desktop
 
 Add to `claude_desktop_config.json`:
@@ -73,7 +81,7 @@ Restart Claude and ask: "What databases are on this ClickHouse?"
 
 | Env var | Default | Description |
 |---|---|---|
-| `CLICKHOUSE_URL` | required | host:port for the native protocol (typically 9000) |
+| `CLICKHOUSE_URL` | required | Native `host:port`, an HTTP(S) URL, or an HTTP(S) JDBC URL |
 | `CLICKHOUSE_USERNAME` | `default` | DB username |
 | `CLICKHOUSE_PASSWORD` | empty | DB password |
 | `CLICKHOUSE_DATABASE` | empty | optional default database |
@@ -84,21 +92,24 @@ Restart Claude and ask: "What databases are on this ClickHouse?"
 
 ## Architecture
 
-Stateless stdio server. A request arrives as a line of JSON-RPC 2.0, gets dispatched to a registered tool, runs through the SQL guard when the tool touches the database, and turns into a ClickHouse query bounded by the configured timeout and row cap. The `mcp` package owns the protocol, `tools` holds the registry and the five tools, `safety` is the read-only guard, and the `clickhouse` package wraps the driver behind a small `Querier` interface so tools can be tested without a live database.
+Stateless stdio server. The command directory keeps the CLI entry point, environment configuration, and server setup in separate files. The `mcp` package dispatches JSON-RPC requests to the tools. The `safety` package supplies the read-only SQL guard, and `clickhouse` wraps the driver behind a `Querier` interface and enforces query timeouts and row caps.
 
 ## Development
 
 ```bash
 make test         # unit tests
 make test-race    # with race detector
+make test-e2e     # JDBC HTTPS against ClickHouse in Docker
 make lint         # golangci-lint
 make cover        # generate coverage.html
 make docker       # build the Docker image
 ```
 
+The [customer growth analytics use case](use-cases/customer-growth-analytics/README.md) verifies the MCP binary against ClickHouse over JDBC HTTPS.
+
 ## Limitations
 
-No integration tests against a live ClickHouse yet; the suite mocks the `Querier`. Single node only, so no cluster or replica awareness and no materialized-view discovery. That covers the read-only analytics case this is built for.
+Single node only, so no cluster or replica awareness and no materialized-view discovery. That covers the read-only analytics case this is built for.
 
 ## License
 

@@ -28,7 +28,7 @@ SELECT
     type,
     default_kind,
     default_expression,
-    codec_expression,
+    compression_codec AS codec_expression,
     is_in_partition_key,
     is_in_sorting_key,
     is_in_primary_key,

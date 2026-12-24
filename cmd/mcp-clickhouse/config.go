@@ -6,6 +6,8 @@ import (
 	"os"
 	"strconv"
 	"time"
+
+	"github.com/TopWent/mcp-clickhouse/internal/clickhouse"
 )
 
 // Mode controls whether non-SELECT statements are allowed.
@@ -40,28 +42,23 @@ func (m *Mode) UnmarshalText(text []byte) error {
 }
 
 type config struct {
-	ClickHouseURL      string
-	ClickHouseUsername string
-	ClickHousePassword string
-	ClickHouseDatabase string
-
-	QueryTimeout time.Duration
-	MaxRows      int
-	Mode         Mode
-
-	LogLevel slog.Level
+	ClickHouse clickhouse.Config
+	Mode       Mode
+	LogLevel   slog.Level
 }
 
 // loadConfig reads and validates configuration from environment variables.
 func loadConfig() (*config, error) {
 	c := &config{
-		ClickHouseURL:      os.Getenv("CLICKHOUSE_URL"),
-		ClickHouseUsername: getenvDefault("CLICKHOUSE_USERNAME", "default"),
-		ClickHousePassword: os.Getenv("CLICKHOUSE_PASSWORD"),
-		ClickHouseDatabase: os.Getenv("CLICKHOUSE_DATABASE"),
+		ClickHouse: clickhouse.Config{
+			Addr:     os.Getenv("CLICKHOUSE_URL"),
+			Username: os.Getenv("CLICKHOUSE_USERNAME"),
+			Password: os.Getenv("CLICKHOUSE_PASSWORD"),
+			Database: os.Getenv("CLICKHOUSE_DATABASE"),
+		},
 	}
 
-	if c.ClickHouseURL == "" {
+	if c.ClickHouse.Addr == "" {
 		return nil, fmt.Errorf("CLICKHOUSE_URL is required")
 	}
 
@@ -72,13 +69,13 @@ func loadConfig() (*config, error) {
 	if timeout <= 0 {
 		return nil, fmt.Errorf("MCP_QUERY_TIMEOUT must be positive, got %s", timeout)
 	}
-	c.QueryTimeout = timeout
+	c.ClickHouse.QueryTimeout = timeout
 
 	maxRows, err := parsePositiveIntEnv("MCP_MAX_ROWS", "1000")
 	if err != nil {
 		return nil, err
 	}
-	c.MaxRows = maxRows
+	c.ClickHouse.MaxRows = maxRows
 
 	if err := c.Mode.UnmarshalText([]byte(getenvDefault("MCP_MODE", string(ModeReadOnly)))); err != nil {
 		return nil, fmt.Errorf("MCP_MODE: %w", err)
