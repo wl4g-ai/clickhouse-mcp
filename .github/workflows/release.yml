@@ -1,0 +1,187 @@
+name: Release
+
+on:
+  pull_request:
+    types: [closed]
+
+concurrency:
+  group: clickhouse-mcp-release
+  queue: max
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  prepare:
+    name: Select a release candidate
+    if: >-
+      github.event.pull_request.merged == true &&
+      github.event.pull_request.base.ref == github.event.repository.default_branch &&
+      github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      actions: read
+      contents: read
+    outputs:
+      tag: ${{ steps.version.outputs.tag }}
+      run_id: ${{ steps.preview.outputs.run_id }}
+      attempt: ${{ steps.preview.outputs.attempt }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.merge_commit_sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Determine release version
+        id: version
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          if [[ ! "$PR_TITLE" =~ ^(feat|fix|refactor)(\([[:alnum:]_.-]+\))?: ]]; then
+            exit 0
+          fi
+          kind=${BASH_REMATCH[1]}
+          stable_tag() {
+            git tag "$@" --sort=-version:refname |
+              awk '/^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$/ && !found { print; found=1 }'
+          }
+          tag=$(stable_tag --points-at HEAD)
+          if [[ -z "$tag" ]]; then
+            latest=$(stable_tag --list)
+            latest=${latest:-v0.0.0}
+            IFS=. read -r major minor patch <<< "${latest#v}"
+            case "$kind" in
+              refactor) major=$((major + 1)); minor=0; patch=0 ;;
+              feat) minor=$((minor + 1)); patch=0 ;;
+              fix) patch=$((patch + 1)) ;;
+            esac
+            tag="v${major}.${minor}.${patch}"
+          fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+      - name: Find a successful preview of the merged tree
+        id: preview
+        if: steps.version.outputs.tag != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PREVIEW_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          run=$(gh api --method GET "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs" \
+            -f event=pull_request -f head_sha="$PREVIEW_HEAD" -f per_page=100 \
+            --jq '.workflow_runs | max_by(.run_number) | select(.conclusion == "success") | [.id,.run_attempt] | @tsv')
+          if [[ -z "$run" ]]; then exit 0; fi
+          read -r run_id attempt <<< "$run"
+          if ! gh run download "$run_id" --repo "$GITHUB_REPOSITORY" \
+            --name "preview-pr$PR_NUMBER-$attempt" --dir dist/preview; then
+            echo '::notice::Preview artifact unavailable. The merge commit will be tested directly.'
+            exit 0
+          fi
+          manifest=dist/preview/provenance.json
+          bash .github/scripts/verify-preview.sh "$manifest"
+          if [[ $(jq -r .tree "$manifest") == "$(git rev-parse 'HEAD^{tree}')" ]]; then
+            echo "run_id=$run_id" >> "$GITHUB_OUTPUT"
+            echo "attempt=$attempt" >> "$GITHUB_OUTPUT"
+          fi
+
+  rebuild:
+    name: Build and test the merged commit
+    needs: prepare
+    if: needs.prepare.outputs.tag != '' && needs.prepare.outputs.run_id == ''
+    permissions:
+      contents: read
+      packages: write
+    uses: ./.github/workflows/ci.yml
+    with:
+      release_sha: ${{ github.event.pull_request.merge_commit_sha }}
+
+  publish:
+    name: Promote tested artifacts
+    needs: [prepare, rebuild]
+    if: >-
+      !cancelled() && needs.prepare.result == 'success' && needs.prepare.outputs.tag != '' &&
+      (needs.prepare.outputs.run_id != '' || needs.rebuild.result == 'success')
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    permissions:
+      actions: read
+      contents: write
+      packages: write
+    env:
+      TAG: ${{ needs.prepare.outputs.tag }}
+      RELEASE_SHA: ${{ github.event.pull_request.merge_commit_sha }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.merge_commit_sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: preview-pr${{ github.event.pull_request.number }}-${{ needs.prepare.outputs.attempt || needs.rebuild.outputs.artifact_attempt }}
+          path: dist/preview
+          run-id: ${{ needs.prepare.outputs.run_id || github.run_id }}
+          github-token: ${{ github.token }}
+      - name: Verify the preview matches the merged tree
+        env:
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PREVIEW_HEAD: ${{ needs.prepare.outputs.run_id != '' && github.event.pull_request.head.sha || github.event.pull_request.merge_commit_sha }}
+        run: |
+          manifest=dist/preview/provenance.json
+          bash .github/scripts/verify-preview.sh "$manifest"
+          test "$(jq -r .tree "$manifest")" = "$(git rev-parse 'HEAD^{tree}')"
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Build release binaries
+        run: |
+          if existing=$(git rev-parse -q --verify "refs/tags/$TAG^{commit}"); then
+            test "$existing" = "$RELEASE_SHA"
+          fi
+          make build-all VERSION="$TAG"
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - name: Promote the tested image digest
+        run: |
+          manifest=dist/preview/provenance.json
+          image=$(jq -r .image "$manifest")
+          digest=$(jq -r .digest "$manifest")
+          target="$image:$TAG"
+          if current=$(docker buildx imagetools inspect "$target" --format '{{.Manifest.Digest}}' 2>"$RUNNER_TEMP/image-error"); then
+            test "$current" = "$digest"
+          else
+            if ! grep -Eqi 'not found|manifest unknown|name unknown' "$RUNNER_TEMP/image-error"; then
+              cat "$RUNNER_TEMP/image-error" >&2
+              exit 1
+            fi
+            docker buildx imagetools create --tag "$target" "$image@$digest"
+          fi
+          test "$(docker buildx imagetools inspect "$target" --format '{{.Manifest.Digest}}')" = "$digest"
+      - name: Publish the GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ env.TAG }}
+          target_commitish: ${{ env.RELEASE_SHA }}
+          generate_release_notes: true
+          fail_on_unmatched_files: true
+          overwrite_files: false
+          files: bin/mcp-clickhouse-*
+      - name: Update the latest image tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tags=$(gh api --paginate "repos/$GITHUB_REPOSITORY/tags" --jq '.[].name')
+          latest=$(sort -Vr <<< "$tags" | awk '/^v[0-9]+\.[0-9]+\.[0-9]+$/ && !found { print; found=1 }')
+          if [[ "$latest" == "$TAG" ]]; then
+            image=$(jq -r .image dist/preview/provenance.json)
+            digest=$(jq -r .digest dist/preview/provenance.json)
+            docker buildx imagetools create --tag "$image:latest" "$image@$digest"
+          fi

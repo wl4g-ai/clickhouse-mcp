@@ -1,4 +1,4 @@
-.PHONY: build test test-race test-e2e vet fmt lint cover docker clean help
+.PHONY: build build-all test test-race test-e2e vet fmt lint cover docker clean help
 
 GO       ?= go
 BIN      ?= mcp-clickhouse
@@ -9,6 +9,7 @@ LDFLAGS  := -s -w -X main.version=$(VERSION)
 help:
 	@echo "Targets:"
 	@echo "  build       Build the binary at ./$(BIN)"
+	@echo "  build-all   Cross-build release binaries under bin/"
 	@echo "  test        Run unit tests"
 	@echo "  test-race   Run unit tests with the race detector"
 	@echo "  test-e2e    Run the JDBC HTTPS use case with ClickHouse in Docker"
@@ -20,7 +21,15 @@ help:
 	@echo "  clean       Remove build artifacts"
 
 build:
-	$(GO) build -trimpath -ldflags='$(LDFLAGS)' -o $(BIN) $(PKG)
+	$(GO) build -trimpath -ldflags='$(LDFLAGS)' -o "$(BIN)" $(PKG)
+
+build-all:
+	@set -e; for os in linux darwin windows; do \
+		for arch in amd64 arm64; do \
+			suffix=; if [ "$$os" = windows ]; then suffix=.exe; fi; \
+			CGO_ENABLED=0 GOOS=$$os GOARCH=$$arch $(MAKE) build BIN="bin/mcp-clickhouse-$$os-$$arch-$(VERSION)$$suffix"; \
+		done; \
+	done
 
 test:
 	$(GO) test -count=1 ./...

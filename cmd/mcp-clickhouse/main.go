@@ -10,10 +10,9 @@ import (
 	"syscall"
 )
 
-const (
-	serverName = "mcp-clickhouse"
-	version    = "0.1.0"
-)
+const serverName = "mcp-clickhouse"
+
+var version = "0.1.0"
 
 func main() {
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
