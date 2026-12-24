@@ -3,6 +3,7 @@
 
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
@@ -40,10 +41,13 @@ def ensure_image(image):
     inspect = ["docker", "image", "inspect", "--format", "{{.Architecture}}", image]
     result = subprocess.run(inspect, capture_output=True, text=True, timeout=30)
     if result.returncode:
-        mirror = Path.home() / "mirror-pull.sh"
-        if not mirror.is_file():
-            raise RuntimeError(f"Load {image} with ~/mirror-pull.sh before running the use case")
-        subprocess.run([mirror, image], check=True, timeout=900)
+        if os.environ.get("GITHUB_ACTIONS") == "true":
+            subprocess.run(["docker", "pull", image], check=True, timeout=300)
+        else:
+            mirror = Path.home() / "mirror-pull.sh"
+            if not mirror.is_file():
+                raise RuntimeError(f"Load {image} with ~/mirror-pull.sh before running the use case")
+            subprocess.run([mirror, image], check=True, timeout=900)
         result = subprocess.run(inspect, check=True, capture_output=True, text=True, timeout=30)
     return result.stdout.strip()
 
@@ -59,10 +63,15 @@ def run(work_dir):
 
     image = compose("config", "--images", check=True, capture_output=True).stdout.strip()
     arch = ensure_image(image)
-    print(f"Building the MCP binary for {image} (linux/{arch})", flush=True)
-    build_env = dict(os.environ, GOOS="linux", GOARCH=arch, CGO_ENABLED="0")
-    subprocess.run(["make", "build", f"BIN={work_dir / 'mcp-clickhouse'}"],
-                   cwd=REPO_DIR, env=build_env, check=True, timeout=300)
+    binary = work_dir / "mcp-clickhouse"
+    if prebuilt := os.environ.get("CLICKHOUSE_MCP_E2E_BINARY"):
+        print(f"Testing the supplied MCP binary with {image}", flush=True)
+        shutil.copy2(prebuilt, binary)
+    else:
+        print(f"Building the MCP binary for {image} (linux/{arch})", flush=True)
+        build_env = dict(os.environ, GOOS="linux", GOARCH=arch, CGO_ENABLED="0")
+        subprocess.run(["make", "build", f"BIN={binary}"],
+                       cwd=REPO_DIR, env=build_env, check=True, timeout=300)
     generate_certificates(work_dir)
 
     try:

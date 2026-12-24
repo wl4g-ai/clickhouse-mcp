@@ -134,6 +134,8 @@ make docker       # build the Docker image
 
 The [customer growth analytics use case](use-cases/customer-growth-analytics/README.md) verifies the MCP binary against ClickHouse over JDBC HTTPS.
 
+Every PR runs the use case through the [CI and release workflows](.github/workflows/README.md).
+
 ## Limitations
 
 Single node only, so no cluster or replica awareness and no materialized-view discovery. That covers the read-only analytics case this is built for.
