@@ -1,7 +1,7 @@
 # ClickHouse MCP Server
 
 [![Go Version](https://img.shields.io/badge/go-1.24+-blue.svg)](https://go.dev/dl/)
-[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE-MIT)
 
 A [Model Context Protocol](https://modelcontextprotocol.io) server that exposes a ClickHouse instance to MCP-compatible clients (Claude Desktop, Cursor, Continue). Lets an LLM list databases, describe tables, run read-only queries, and surface storage statistics with strict safety limits.
 
@@ -30,7 +30,7 @@ A [Model Context Protocol](https://modelcontextprotocol.io) server that exposes 
 ### Build
 
 ```bash
-git clone https://github.com/wl4g-ai/clickhouse-mcp.git
+git clone https://github.com/wl4g/clickhouse-mcp.git
 cd clickhouse-mcp
 make build
 ```
@@ -140,4 +140,4 @@ Single node only, so no cluster or replica awareness and no materialized-view di
 
 ## License
 
-MIT. See [LICENSE](LICENSE).
+The repository includes its [Apache 2.0 license](LICENSE). The imported ClickHouse MCP source retains its original [MIT license and copyright notice](LICENSE-MIT).
