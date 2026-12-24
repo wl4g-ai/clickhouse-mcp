@@ -1,0 +1,22 @@
+services:
+  clickhouse:
+    image: clickhouse/clickhouse-server:25.8.33.6
+    pull_policy: never
+    cpus: 1.5
+    mem_limit: 640m
+    environment:
+      CLICKHOUSE_USER: ${CLICKHOUSE_MCP_E2E_USER:?Run runner.py}
+      CLICKHOUSE_PASSWORD: ${CLICKHOUSE_MCP_E2E_PASSWORD:?Run runner.py}
+    volumes:
+      - ./config/https.xml:/etc/clickhouse-server/config.d/e2e-https.xml:ro
+      - ${CLICKHOUSE_MCP_E2E_DIR:?Run runner.py}/ca.crt:/opt/e2e/ca.crt:ro
+      - ${CLICKHOUSE_MCP_E2E_DIR:?Run runner.py}/server.crt:/opt/e2e/server.crt:ro
+      - ${CLICKHOUSE_MCP_E2E_DIR:?Run runner.py}/server.key:/opt/e2e/server.key:ro
+      - ${CLICKHOUSE_MCP_E2E_DIR:?Run runner.py}/mcp-clickhouse:/opt/e2e/mcp-clickhouse:ro
+    healthcheck:
+      test: [CMD, clickhouse, client, --query, SELECT 1,
+             --user, "${CLICKHOUSE_MCP_E2E_USER:?Run runner.py}",
+             --password, "${CLICKHOUSE_MCP_E2E_PASSWORD:?Run runner.py}"]
+      interval: 2s
+      timeout: 3s
+      retries: 30

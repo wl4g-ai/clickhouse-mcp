@@ -10,22 +10,6 @@ import (
 	"github.com/ClickHouse/clickhouse-go/v2"
 )
 
-type Config struct {
-	Addr         string
-	Username     string
-	Password     string
-	Database     string
-	QueryTimeout time.Duration
-	MaxRows      int
-}
-
-func (c Config) Validate() error {
-	if c.Addr == "" {
-		return fmt.Errorf("addr is required")
-	}
-	return nil
-}
-
 type QueryResult struct {
 	Columns   []string
 	Types     []string
@@ -45,7 +29,8 @@ type Client struct {
 }
 
 func Open(ctx context.Context, cfg Config) (*Client, error) {
-	if err := cfg.Validate(); err != nil {
+	opts, err := cfg.connectionOptions()
+	if err != nil {
 		return nil, err
 	}
 
@@ -58,24 +43,16 @@ func Open(ctx context.Context, cfg Config) (*Client, error) {
 		maxRows = 1000
 	}
 
-	opts := &clickhouse.Options{
-		Addr: []string{cfg.Addr},
-		Auth: clickhouse.Auth{
-			Database: cfg.Database,
-			Username: cfg.Username,
-			Password: cfg.Password,
-		},
-		// readonly=2 is the real boundary: rejects writes server-side
-		// while still letting us send our own settings (readonly=1
-		// would block them). The gateway validator in internal/safety
-		// is just a fast/readable first line of defense.
-		Settings: clickhouse.Settings{
-			"readonly":           2,
-			"max_execution_time": int(timeout.Seconds()),
-		},
-		DialTimeout: 10 * time.Second,
-		ReadTimeout: timeout,
+	// readonly=2 is the real boundary: rejects writes server-side
+	// while still letting us send our own settings (readonly=1
+	// would block them). The gateway validator in internal/safety
+	// is just a fast/readable first line of defense.
+	opts.Settings = clickhouse.Settings{
+		"readonly":           2,
+		"max_execution_time": int(timeout.Seconds()),
 	}
+	opts.DialTimeout = 10 * time.Second
+	opts.ReadTimeout = timeout
 
 	db := clickhouse.OpenDB(opts)
 	db.SetMaxOpenConns(10)

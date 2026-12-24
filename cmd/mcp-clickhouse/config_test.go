@@ -74,17 +74,17 @@ func TestLoadConfig(t *testing.T) {
 				"CLICKHOUSE_URL": "http://localhost:8123",
 			},
 			check: func(t *testing.T, c *config) {
-				if c.ClickHouseURL != "http://localhost:8123" {
-					t.Errorf("URL = %q", c.ClickHouseURL)
+				if c.ClickHouse.Addr != "http://localhost:8123" {
+					t.Errorf("URL = %q", c.ClickHouse.Addr)
 				}
-				if c.ClickHouseUsername != "default" {
-					t.Errorf("username default = %q", c.ClickHouseUsername)
+				if c.ClickHouse.Username != "" {
+					t.Errorf("username override = %q, want empty", c.ClickHouse.Username)
 				}
-				if c.QueryTimeout != 30*time.Second {
-					t.Errorf("timeout default = %s", c.QueryTimeout)
+				if c.ClickHouse.QueryTimeout != 30*time.Second {
+					t.Errorf("timeout default = %s", c.ClickHouse.QueryTimeout)
 				}
-				if c.MaxRows != 1000 {
-					t.Errorf("max rows default = %d", c.MaxRows)
+				if c.ClickHouse.MaxRows != 1000 {
+					t.Errorf("max rows default = %d", c.ClickHouse.MaxRows)
 				}
 				if c.Mode != ModeReadOnly {
 					t.Errorf("mode default = %s", c.Mode)
@@ -195,10 +195,10 @@ func TestLoadConfig(t *testing.T) {
 				"CLICKHOUSE_PASSWORD": "s3cret",
 			},
 			check: func(t *testing.T, c *config) {
-				if c.ClickHouseUsername != "analytics_ro" {
-					t.Errorf("Username = %q", c.ClickHouseUsername)
+				if c.ClickHouse.Username != "analytics_ro" {
+					t.Errorf("Username = %q", c.ClickHouse.Username)
 				}
-				if c.ClickHousePassword != "s3cret" {
+				if c.ClickHouse.Password != "s3cret" {
 					t.Errorf("Password not propagated")
 				}
 			},
@@ -239,6 +239,7 @@ func clearConfigEnv(t *testing.T) {
 		"CLICKHOUSE_URL",
 		"CLICKHOUSE_USERNAME",
 		"CLICKHOUSE_PASSWORD",
+		"CLICKHOUSE_DATABASE",
 		"MCP_QUERY_TIMEOUT",
 		"MCP_MAX_ROWS",
 		"MCP_MODE",

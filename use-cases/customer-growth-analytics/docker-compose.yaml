@@ -1,0 +1,2 @@
+include:
+  - deploy/clickhouse/docker-compose.yaml
