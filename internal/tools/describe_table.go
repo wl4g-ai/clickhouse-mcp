@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"strings"
 
-	chpkg "github.com/TopWent/mcp-clickhouse/internal/clickhouse"
+	chpkg "github.com/wl4g-ai/clickhouse-mcp/internal/clickhouse"
 )
 
 const describeTableInfoQuery = `

@@ -30,8 +30,8 @@ A [Model Context Protocol](https://modelcontextprotocol.io) server that exposes 
 ### Build
 
 ```bash
-git clone https://github.com/TopWent/mcp-clickhouse.git
-cd mcp-clickhouse
+git clone https://github.com/wl4g-ai/clickhouse-mcp.git
+cd clickhouse-mcp
 make build
 ```
 
@@ -77,7 +77,34 @@ Add to `claude_desktop_config.json`:
 
 Restart Claude and ask: "What databases are on this ClickHouse?"
 
+### Run from the command line
+
+```bash
+./mcp-clickhouse --transport=stdio
+./mcp-clickhouse -t http -p 8080 --metrics-port 9991
+./mcp-clickhouse -t cli list
+./mcp-clickhouse --transport cli list_tables --database analytics
+./mcp-clickhouse -t cli run_query --query='SELECT 1'
+./mcp-clickhouse -t cli describe_table --help
+```
+
+`stdio` is the default. HTTP mode exposes Streamable MCP at `http://127.0.0.1:8080/mcp`. The management listener serves `/health` and `/metrics` on `127.0.0.1:9991` by default. Set `server.host` or `mgmt.host` in YAML to change the bind address, and `mgmt.enabled: false` to disable the management listener.
+
+| Option | Description |
+|---|---|
+| `-t`, `--transport` | `stdio`, `http`, or `cli` |
+| `-p`, `--port` | HTTP port, default `8080` |
+| `--metrics-port` | Management port override. `0` uses `mgmt.port`. |
+| `-c`, `--config` | YAML configuration file |
+| `-E`, `--env-file` | `KEY=VALUE` environment file |
+| `-v`, `--verbose` | HTTP request logging from `0` to `10`. Levels `1–3` log status and duration, `4–7` add header names, `8–9` add selected header values and body length, and `10` adds a request body preview. |
+| `-V`, `--version` | Print the version and exit |
+| `--print-default-config` | Print the default YAML and exit |
+| `-h`, `--help` | Show command or tool help |
+
 ## Configuration
+
+The process environment takes precedence over `--env-file`, followed by YAML and application defaults. The default YAML path is `~/.mcp-clickhouse/config.yaml`. Use `--print-default-config` to see the supported keys. The following environment names continue to work alongside nested overrides such as `MCP__CLICKHOUSE__URL` and `MCP__MGMT__PORT`.
 
 | Env var | Default | Description |
 |---|---|---|
@@ -92,7 +119,7 @@ Restart Claude and ask: "What databases are on this ClickHouse?"
 
 ## Architecture
 
-Stateless stdio server. The command directory keeps the CLI entry point, environment configuration, and server setup in separate files. The `mcp` package dispatches JSON-RPC requests to the tools. The `safety` package supplies the read-only SQL guard, and `clickhouse` wraps the driver behind a `Querier` interface and enforces query timeouts and row caps.
+The Cobra commands, configuration loader, and transport setup live in the command directory. The `mcp` package handles stdio JSON-RPC, and the MCP Go SDK handles Streamable HTTP. All three modes use the same tool registry, read-only SQL guard, and ClickHouse client limits.
 
 ## Development
 

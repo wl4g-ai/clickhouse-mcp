@@ -5,8 +5,8 @@ import (
 	"encoding/json"
 	"fmt"
 
-	chpkg "github.com/TopWent/mcp-clickhouse/internal/clickhouse"
-	"github.com/TopWent/mcp-clickhouse/internal/safety"
+	chpkg "github.com/wl4g-ai/clickhouse-mcp/internal/clickhouse"
+	"github.com/wl4g-ai/clickhouse-mcp/internal/safety"
 )
 
 type RunQuery struct {

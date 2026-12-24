@@ -1,13 +1,20 @@
 package main
 
 import (
+	"bufio"
+	"cmp"
+	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"os"
+	"path/filepath"
 	"strconv"
+	"strings"
 	"time"
 
-	"github.com/TopWent/mcp-clickhouse/internal/clickhouse"
+	"github.com/wl4g-ai/clickhouse-mcp/internal/clickhouse"
+	"go.yaml.in/yaml/v3"
 )
 
 // Mode controls whether non-SELECT statements are allowed.
@@ -45,74 +52,175 @@ type config struct {
 	ClickHouse clickhouse.Config
 	Mode       Mode
 	LogLevel   slog.Level
+	HTTPHost   string
+	Mgmt       managementConfig
 }
 
-// loadConfig reads and validates configuration from environment variables.
-func loadConfig() (*config, error) {
-	c := &config{
+type managementConfig struct {
+	Enabled bool   `yaml:"enabled"`
+	Host    string `yaml:"host"`
+	Port    int    `yaml:"port"`
+}
+
+type fileConfig struct {
+	ClickHouse struct {
+		URL      string `yaml:"url"`
+		Username string `yaml:"username"`
+		Password string `yaml:"password"`
+		Database string `yaml:"database"`
+	} `yaml:"clickhouse"`
+	QueryTimeout string `yaml:"query_timeout"`
+	MaxRows      int    `yaml:"max_rows"`
+	Mode         string `yaml:"mode"`
+	LogLevel     string `yaml:"log_level"`
+	Server       struct {
+		Host string `yaml:"host"`
+	} `yaml:"server"`
+	Mgmt managementConfig `yaml:"mgmt"`
+}
+
+func defaultConfig() fileConfig {
+	cfg := fileConfig{
+		QueryTimeout: "30s",
+		MaxRows:      1000,
+		Mode:         string(ModeReadOnly),
+		LogLevel:     "info",
+		Mgmt:         managementConfig{Enabled: true, Host: "127.0.0.1", Port: 9991},
+	}
+	cfg.Server.Host = "127.0.0.1"
+	return cfg
+}
+
+// loadConfig gives the process environment precedence over the env file and YAML.
+func loadConfig(configPath, envPath string) (*config, error) {
+	file := defaultConfig()
+	if err := readYAML(configPath, &file); err != nil {
+		return nil, err
+	}
+	env, err := readEnvFile(envPath)
+	if err != nil {
+		return nil, err
+	}
+	cfg := &config{
 		ClickHouse: clickhouse.Config{
-			Addr:     os.Getenv("CLICKHOUSE_URL"),
-			Username: os.Getenv("CLICKHOUSE_USERNAME"),
-			Password: os.Getenv("CLICKHOUSE_PASSWORD"),
-			Database: os.Getenv("CLICKHOUSE_DATABASE"),
+			Addr:     cmp.Or(env.get("MCP__CLICKHOUSE__URL", "CLICKHOUSE_URL"), file.ClickHouse.URL),
+			Username: cmp.Or(env.get("MCP__CLICKHOUSE__USERNAME", "CLICKHOUSE_USERNAME"), file.ClickHouse.Username),
+			Password: cmp.Or(env.get("MCP__CLICKHOUSE__PASSWORD", "CLICKHOUSE_PASSWORD"), file.ClickHouse.Password),
+			Database: cmp.Or(env.get("MCP__CLICKHOUSE__DATABASE", "CLICKHOUSE_DATABASE"), file.ClickHouse.Database),
 		},
+		HTTPHost: cmp.Or(env.get("MCP__SERVER__HOST"), file.Server.Host, "127.0.0.1"),
+		Mgmt:     file.Mgmt,
 	}
-
-	if c.ClickHouse.Addr == "" {
-		return nil, fmt.Errorf("CLICKHOUSE_URL is required")
+	if cfg.ClickHouse.Addr == "" {
+		return nil, errors.New("CLICKHOUSE_URL is required")
 	}
-
-	timeout, err := parseDurationEnv("MCP_QUERY_TIMEOUT", "30s")
+	cfg.ClickHouse.QueryTimeout, err = time.ParseDuration(cmp.Or(env.get("MCP__QUERY_TIMEOUT", "MCP_QUERY_TIMEOUT"), file.QueryTimeout))
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("MCP_QUERY_TIMEOUT: %w", err)
 	}
-	if timeout <= 0 {
-		return nil, fmt.Errorf("MCP_QUERY_TIMEOUT must be positive, got %s", timeout)
+	if cfg.ClickHouse.QueryTimeout <= 0 {
+		return nil, errors.New("MCP_QUERY_TIMEOUT must be positive")
 	}
-	c.ClickHouse.QueryTimeout = timeout
-
-	maxRows, err := parsePositiveIntEnv("MCP_MAX_ROWS", "1000")
+	cfg.ClickHouse.MaxRows, err = strconv.Atoi(cmp.Or(env.get("MCP__MAX_ROWS", "MCP_MAX_ROWS"), strconv.Itoa(file.MaxRows)))
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("MCP_MAX_ROWS: %w", err)
 	}
-	c.ClickHouse.MaxRows = maxRows
-
-	if err := c.Mode.UnmarshalText([]byte(getenvDefault("MCP_MODE", string(ModeReadOnly)))); err != nil {
+	if cfg.ClickHouse.MaxRows <= 0 {
+		return nil, errors.New("MCP_MAX_ROWS must be positive")
+	}
+	if err := cfg.Mode.UnmarshalText([]byte(cmp.Or(env.get("MCP__MODE", "MCP_MODE"), file.Mode))); err != nil {
 		return nil, fmt.Errorf("MCP_MODE: %w", err)
 	}
-
-	if err := c.LogLevel.UnmarshalText([]byte(getenvDefault("MCP_LOG_LEVEL", "info"))); err != nil {
+	if err := cfg.LogLevel.UnmarshalText([]byte(cmp.Or(env.get("MCP__LOG_LEVEL", "MCP_LOG_LEVEL"), file.LogLevel))); err != nil {
 		return nil, fmt.Errorf("MCP_LOG_LEVEL: %w", err)
 	}
-
-	return c, nil
+	cfg.Mgmt.Host = cmp.Or(env.get("MCP__MGMT__HOST"), cfg.Mgmt.Host, "127.0.0.1")
+	cfg.Mgmt.Port, err = strconv.Atoi(cmp.Or(env.get("MCP__MGMT__PORT"), strconv.Itoa(cfg.Mgmt.Port)))
+	if err != nil || cfg.Mgmt.Port < 0 || cfg.Mgmt.Port > 65535 {
+		return nil, errors.New("mgmt.port must be between 0 and 65535")
+	}
+	if enabled := env.get("MCP__MGMT__ENABLED"); enabled != "" {
+		cfg.Mgmt.Enabled, err = strconv.ParseBool(enabled)
+		if err != nil {
+			return nil, fmt.Errorf("MCP__MGMT__ENABLED: %w", err)
+		}
+	}
+	return cfg, nil
 }
 
-func parseDurationEnv(key, def string) (time.Duration, error) {
-	v := getenvDefault(key, def)
-	d, err := time.ParseDuration(v)
+func readYAML(path string, cfg *fileConfig) error {
+	implicit := path == ""
+	if implicit {
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return nil
+		}
+		path = filepath.Join(home, "."+serverName, "config.yaml")
+	}
+	file, err := os.Open(path)
+	if implicit && errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
 	if err != nil {
-		return 0, fmt.Errorf("%s: %w", key, err)
+		return fmt.Errorf("read config: %w", err)
 	}
-	return d, nil
+	defer file.Close()
+	decoder := yaml.NewDecoder(file)
+	decoder.KnownFields(true)
+	if err := decoder.Decode(cfg); err != nil && !errors.Is(err, io.EOF) {
+		return fmt.Errorf("parse config %s: %w", path, err)
+	}
+	return nil
 }
 
-func parsePositiveIntEnv(key, def string) (int, error) {
-	v := getenvDefault(key, def)
-	n, err := strconv.Atoi(v)
+type envFile map[string]string
+
+func (env envFile) get(keys ...string) string {
+	for _, key := range keys {
+		if value := os.Getenv(key); value != "" {
+			return value
+		}
+	}
+	for _, key := range keys {
+		if value := env[key]; value != "" {
+			return value
+		}
+	}
+	return ""
+}
+
+func readEnvFile(path string) (envFile, error) {
+	if path == "" {
+		return nil, nil
+	}
+	file, err := os.Open(path)
 	if err != nil {
-		return 0, fmt.Errorf("%s: %w", key, err)
+		return nil, fmt.Errorf("read env file: %w", err)
 	}
-	if n <= 0 {
-		return 0, fmt.Errorf("%s must be positive, got %d", key, n)
+	defer file.Close()
+	values := make(envFile)
+	scanner := bufio.NewScanner(file)
+	for line := 1; scanner.Scan(); line++ {
+		entry := scanner.Text()
+		if trimmed := strings.TrimSpace(entry); trimmed == "" || strings.HasPrefix(trimmed, "#") {
+			continue
+		}
+		key, value, ok := strings.Cut(entry, "=")
+		if !ok || key == "" || strings.IndexFunc(key, func(r rune) bool {
+			return r != '_' && !(r >= 'A' && r <= 'Z') && !(r >= '0' && r <= '9')
+		}) >= 0 {
+			return nil, fmt.Errorf("invalid env assignment on line %d", line)
+		}
+		if strings.HasPrefix(value, `"`) {
+			value, err = strconv.Unquote(value)
+			if err != nil {
+				return nil, fmt.Errorf("invalid quoted env value on line %d", line)
+			}
+		}
+		values[key] = value
 	}
-	return n, nil
-}
-
-// getenvDefault returns os.Getenv(key) when non-empty, otherwise def.
-func getenvDefault(key, def string) string {
-	if v := os.Getenv(key); v != "" {
-		return v
+	if err := scanner.Err(); err != nil {
+		return nil, fmt.Errorf("read env file: %w", err)
 	}
-	return def
+	return values, nil
 }
