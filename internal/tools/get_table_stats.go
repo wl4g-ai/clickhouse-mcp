@@ -5,7 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 
-	chpkg "github.com/TopWent/mcp-clickhouse/internal/clickhouse"
+	chpkg "github.com/wl4g-ai/clickhouse-mcp/internal/clickhouse"
 )
 
 const tableStatsQuery = `

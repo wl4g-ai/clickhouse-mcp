@@ -7,15 +7,14 @@ import (
 	"io"
 	"log/slog"
 
-	"github.com/TopWent/mcp-clickhouse/internal/clickhouse"
-	"github.com/TopWent/mcp-clickhouse/internal/mcp"
-	"github.com/TopWent/mcp-clickhouse/internal/tools"
+	"github.com/wl4g-ai/clickhouse-mcp/internal/clickhouse"
+	"github.com/wl4g-ai/clickhouse-mcp/internal/mcp"
+	"github.com/wl4g-ai/clickhouse-mcp/internal/tools"
 )
 
 const protocolVersion = "2024-11-05"
 
-// run connects to ClickHouse and serves MCP over the provided streams.
-func run(ctx context.Context, cfg *config, logger *slog.Logger, in io.Reader, out io.Writer) error {
+func withRegistry(ctx context.Context, cfg *config, logger *slog.Logger, run func(*tools.Registry) error) error {
 	logger.Info("connecting to clickhouse", "mode", cfg.Mode)
 
 	client, err := clickhouse.Open(ctx, cfg.ClickHouse)
@@ -28,23 +27,29 @@ func run(ctx context.Context, cfg *config, logger *slog.Logger, in io.Reader, ou
 		}
 	}()
 
-	registry := tools.NewRegistry()
-	registry.Register(&tools.ListDatabases{DB: client})
-	registry.Register(&tools.ListTables{DB: client})
-	registry.Register(&tools.DescribeTable{DB: client})
-	registry.Register(&tools.GetTableStats{DB: client})
-	registry.Register(&tools.RunQuery{DB: client, ReadOnly: cfg.Mode == ModeReadOnly})
-
-	server := mcp.NewServer(logger)
-	registerHandlers(server, registry, logger)
-
+	registry := newRegistry(client, cfg.Mode == ModeReadOnly)
 	logger.Info("mcp-clickhouse ready",
 		"version", version,
 		"tools", len(registry.Definitions()),
 		"query_timeout", cfg.ClickHouse.QueryTimeout,
 		"max_rows", cfg.ClickHouse.MaxRows,
 	)
+	return run(registry)
+}
 
+func newRegistry(db clickhouse.Querier, readOnly bool) *tools.Registry {
+	registry := tools.NewRegistry()
+	registry.Register(&tools.ListDatabases{DB: db})
+	registry.Register(&tools.ListTables{DB: db})
+	registry.Register(&tools.DescribeTable{DB: db})
+	registry.Register(&tools.GetTableStats{DB: db})
+	registry.Register(&tools.RunQuery{DB: db, ReadOnly: readOnly})
+	return registry
+}
+
+func serveStdio(ctx context.Context, registry *tools.Registry, logger *slog.Logger, in io.Reader, out io.Writer) error {
+	server := mcp.NewServer(logger)
+	registerHandlers(server, registry, logger)
 	return server.Serve(ctx, in, out)
 }
 
@@ -53,7 +58,7 @@ func registerHandlers(s *mcp.Server, r *tools.Registry, logger *slog.Logger) {
 		return map[string]any{
 			"protocolVersion": protocolVersion,
 			"serverInfo": map[string]string{
-				"name":    "mcp-clickhouse",
+				"name":    serverName,
 				"version": version,
 			},
 			"capabilities": map[string]any{

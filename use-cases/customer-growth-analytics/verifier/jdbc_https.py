@@ -1,6 +1,7 @@
-"""Verify the JDBC HTTPS use case through the binary's MCP stdio interface."""
+"""Verify JDBC HTTPS through the stdio, CLI, and Streamable HTTP modes."""
 
 import json
+from time import monotonic, sleep
 from urllib.parse import urlencode
 
 
@@ -36,15 +37,16 @@ def verify(compose, username, password):
     ]
     payload = "\n".join(json.dumps(request) for request in requests) + "\n"
 
-    def run_mcp(cert_file):
+    def run_mcp(*args, cert_file="/opt/e2e/ca.crt", detached=False, **kwargs):
         return compose(
-            "exec", "-T", "-e", f"CLICKHOUSE_URL={address}", "-e", "CLICKHOUSE_USERNAME=",
+            "exec", "--detach" if detached else "-T",
+            "-e", f"CLICKHOUSE_URL={address}", "-e", "CLICKHOUSE_USERNAME=",
             "-e", "CLICKHOUSE_PASSWORD=", "-e", "CLICKHOUSE_DATABASE=", "-e", "MCP_MODE=readonly",
-            "-e", f"SSL_CERT_FILE={cert_file}", "clickhouse", "/opt/e2e/mcp-clickhouse",
-            input=payload, capture_output=True,
+            "-e", f"SSL_CERT_FILE={cert_file}", "clickhouse", "/opt/e2e/mcp-clickhouse", *args,
+            capture_output=True, **kwargs,
         )
 
-    process = run_mcp("/opt/e2e/ca.crt")
+    process = run_mcp("--transport=stdio", input=payload)
     if process.returncode:
         raise RuntimeError(process.stderr.strip())
     if password in process.stderr or params.partition("password=")[2] in process.stderr:
@@ -79,8 +81,61 @@ def verify(compose, username, password):
     except (KeyError, TypeError, ValueError) as error:
         raise RuntimeError(f"{error}\nMCP responses:\n{process.stdout}") from error
 
-    untrusted = run_mcp("/dev/null")
+    untrusted = run_mcp(cert_file="/dev/null", input=payload)
     if untrusted.returncode != 1 or "certificate signed by unknown authority" not in untrusted.stderr:
         raise RuntimeError(f"The connection should reject the untrusted certificate\n{untrusted.stderr}")
 
-    print("PASS: JDBC HTTPS authentication, schema and analytics queries, read-only guard, and certificate verification")
+    print("PASS: stdio JDBC HTTPS authentication, analytics, read-only guard, and certificate verification")
+
+    cli = run_mcp("-t", "cli", "run_query", "--query=SELECT count() AS row_count FROM customer_growth")
+    if cli.returncode or "| 3 |" not in cli.stdout:
+        raise RuntimeError(f"CLI query failed\n{cli.stderr}\n{cli.stdout}")
+    print("PASS: CLI query with GNU-style tool flags")
+
+    started = run_mcp("-t", "http", "-p", "18080", "--metrics-port=19991", detached=True)
+    if started.returncode:
+        raise RuntimeError(f"HTTP server failed to start\n{started.stderr}")
+    verify_http(compose)
+
+
+def verify_http(compose):
+    management = "http://127.0.0.1:19991"
+    endpoint = "http://127.0.0.1:18080/mcp"
+
+    def wget(*args):
+        return compose("exec", "-T", "clickhouse", "wget", "-nv", "-O", "-", "-T", "5", "-t", "1",
+                       *args, capture_output=True)
+
+    deadline = monotonic() + 15
+    while True:
+        health = wget(management + "/health")
+        if not health.returncode and health.stdout.strip() == "ok":
+            break
+        if monotonic() >= deadline:
+            raise RuntimeError(f"HTTP health endpoint did not become ready\n{health.stderr}\n{health.stdout}")
+        sleep(0.25)
+
+    def post(request, *headers):
+        response = wget("--header=Accept: application/json, text/event-stream",
+                        "--header=Content-Type: application/json", *headers,
+                        "--post-data=" + json.dumps(request), endpoint)
+        if response.returncode:
+            raise RuntimeError(f"HTTP MCP request failed\n{response.stderr}")
+        return json.loads(response.stdout) if response.stdout else None
+
+    initialized = post(rpc(1, "initialize", protocolVersion="2025-11-25", capabilities={},
+                           clientInfo={"name": "clickhouse-e2e", "version": "1"}))
+    if not initialized or initialized.get("result", {}).get("serverInfo", {}).get("name") != "mcp-clickhouse":
+        raise RuntimeError(f"HTTP MCP initialization failed\n{initialized}")
+    headers = ("--header=MCP-Protocol-Version: " + initialized["result"]["protocolVersion"],)
+    post({"jsonrpc": "2.0", "method": "notifications/initialized"}, *headers)
+    query = post(call(2, "run_query", query="SELECT count() AS row_count FROM customer_growth"), *headers)
+    if "| 3 |" not in result_text(query):
+        raise RuntimeError(f"HTTP MCP query returned an unexpected result\n{query}")
+    rejected = wget("--server-response", "--header=Origin: https://invalid.example", endpoint)
+    if not rejected.returncode or "403 Forbidden" not in rejected.stderr:
+        raise RuntimeError(f"The HTTP listener accepted an invalid origin\n{rejected.stderr}")
+    metrics = wget(management + "/metrics")
+    if metrics.returncode or "mcp_http_requests_total 4\n" not in metrics.stdout:
+        raise RuntimeError(f"HTTP metrics query returned an unexpected result\n{metrics.stdout}\n{metrics.stderr}")
+    print("PASS: Streamable HTTP initialization and query, origin validation, health and metrics")

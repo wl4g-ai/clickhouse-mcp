@@ -2,6 +2,8 @@ package main
 
 import (
 	"log/slog"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -62,6 +64,7 @@ func TestMode_UnmarshalText(t *testing.T) {
 }
 
 func TestLoadConfig(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
 	cases := []struct {
 		name    string
 		env     map[string]string
@@ -212,7 +215,7 @@ func TestLoadConfig(t *testing.T) {
 				t.Setenv(k, v)
 			}
 
-			cfg, err := loadConfig()
+			cfg, err := loadConfig("", "")
 
 			switch {
 			case tc.wantErr != "" && err == nil:
@@ -233,6 +236,40 @@ func TestLoadConfig(t *testing.T) {
 	}
 }
 
+func TestLoadConfigFilesPrecedence(t *testing.T) {
+	clearConfigEnv(t)
+	dir := t.TempDir()
+	configPath := filepath.Join(dir, "config.yaml")
+	envPath := filepath.Join(dir, "settings.env")
+	yaml := `clickhouse:
+  url: yaml-host:9000
+  username: file-reader
+  database: metrics
+query_timeout: 15s
+mgmt:
+  enabled: false
+  port: 9191
+`
+	if err := os.WriteFile(configPath, []byte(yaml), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(envPath, []byte("MCP__CLICKHOUSE__URL=env-file-host:9000\nCLICKHOUSE_USERNAME=env-reader\nCLICKHOUSE_PASSWORD=\"fixture password\"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("CLICKHOUSE_URL", "process-host:9000")
+	cfg, err := loadConfig(configPath, envPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.ClickHouse.Addr != "process-host:9000" || cfg.ClickHouse.Username != "env-reader" ||
+		cfg.ClickHouse.Password != "fixture password" || cfg.ClickHouse.Database != "metrics" {
+		t.Error("unexpected ClickHouse settings after applying configuration precedence")
+	}
+	if cfg.ClickHouse.QueryTimeout != 15*time.Second || cfg.ClickHouse.MaxRows != 1000 || cfg.Mgmt.Enabled || cfg.Mgmt.Port != 9191 {
+		t.Error("unexpected YAML settings or application defaults")
+	}
+}
+
 func clearConfigEnv(t *testing.T) {
 	t.Helper()
 	for _, key := range []string{
@@ -244,6 +281,18 @@ func clearConfigEnv(t *testing.T) {
 		"MCP_MAX_ROWS",
 		"MCP_MODE",
 		"MCP_LOG_LEVEL",
+		"MCP__CLICKHOUSE__URL",
+		"MCP__CLICKHOUSE__USERNAME",
+		"MCP__CLICKHOUSE__PASSWORD",
+		"MCP__CLICKHOUSE__DATABASE",
+		"MCP__QUERY_TIMEOUT",
+		"MCP__MAX_ROWS",
+		"MCP__MODE",
+		"MCP__LOG_LEVEL",
+		"MCP__SERVER__HOST",
+		"MCP__MGMT__ENABLED",
+		"MCP__MGMT__HOST",
+		"MCP__MGMT__PORT",
 	} {
 		t.Setenv(key, "")
 	}

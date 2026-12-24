@@ -8,7 +8,7 @@ import (
 	"sort"
 	"strings"
 
-	chpkg "github.com/TopWent/mcp-clickhouse/internal/clickhouse"
+	chpkg "github.com/wl4g-ai/clickhouse-mcp/internal/clickhouse"
 )
 
 type Tool interface {
