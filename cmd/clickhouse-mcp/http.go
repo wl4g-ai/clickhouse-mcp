@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -18,11 +17,12 @@ import (
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"github.com/wl4g-ai/clickhouse-mcp/internal/requestlog"
 	"github.com/wl4g-ai/clickhouse-mcp/internal/tools"
 )
 
-func serveHTTP(ctx context.Context, cfg *config, registry *tools.Registry, logger *slog.Logger, port, metricsPort, verbose int) error {
-	telemetry := &httpTelemetry{logger: logger, verbose: verbose}
+func serveHTTP(ctx context.Context, cfg *config, registry *tools.Registry, logger *slog.Logger, traffic *requestlog.Logger, port, metricsPort int) error {
+	telemetry := &httpTelemetry{traffic: traffic}
 	mux := http.NewServeMux()
 	mux.Handle("/mcp", telemetry.wrap(streamableHandler(registry, logger)))
 	api := &http.Server{Handler: mux, ReadHeaderTimeout: 5 * time.Second, IdleTimeout: time.Minute}
@@ -103,33 +103,39 @@ func streamableHandler(registry *tools.Registry, logger *slog.Logger) http.Handl
 }
 
 type httpTelemetry struct {
-	logger   *slog.Logger
-	verbose  int
+	traffic  *requestlog.Logger
 	requests atomic.Uint64
 }
 
 func (t *httpTelemetry) wrap(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		t.requests.Add(1)
-		start := time.Now()
-		response := &statusWriter{ResponseWriter: w, status: http.StatusOK}
+		serve := next.ServeHTTP
 		if validOrigin(r) {
 			r.Body = http.MaxBytesReader(w, r.Body, 16<<20)
-			var preview []byte
-			if t.verbose >= 10 {
-				// Keep the original body available to the MCP handler.
-				preview, _ = io.ReadAll(io.LimitReader(r.Body, 2048))
+		} else {
+			serve = func(w http.ResponseWriter, _ *http.Request) {
+				http.Error(w, "forbidden origin", http.StatusForbidden)
+			}
+		}
+		if !t.traffic.Enabled(1) {
+			serve(w, r)
+			return
+		}
+		start := time.Now()
+		response := &loggedResponse{ResponseWriter: w}
+		request := bodyCapture{preview: t.traffic.Enabled(10)}
+		if t.traffic.Enabled(8) {
+			response.body = &bodyCapture{preview: request.preview}
+			if r.Body != nil {
 				r.Body = struct {
 					io.Reader
 					io.Closer
-				}{io.MultiReader(bytes.NewReader(preview), r.Body), r.Body}
+				}{io.TeeReader(r.Body, &request), r.Body}
 			}
-			next.ServeHTTP(response, r)
-			t.logRequest(r, response.status, time.Since(start), preview)
-			return
 		}
-		http.Error(response, "forbidden origin", http.StatusForbidden)
-		t.logRequest(r, response.status, time.Since(start), nil)
+		serve(response, r)
+		t.logExchange(r, response, request, time.Since(start))
 	})
 }
 
@@ -150,44 +156,108 @@ func validOrigin(r *http.Request) bool {
 		origin.User == nil && origin.Path == "" && origin.RawQuery == "" && !origin.ForceQuery && origin.Fragment == ""
 }
 
-type statusWriter struct {
-	http.ResponseWriter
-	status int
+type bodyCapture struct {
+	size    int64
+	prefix  []byte
+	preview bool
 }
 
-func (w *statusWriter) WriteHeader(status int) {
-	w.status = status
+func (b *bodyCapture) Write(data []byte) (int, error) {
+	b.size += int64(len(data))
+	if b.preview {
+		b.prefix = append(b.prefix, data[:min(len(data), requestlog.PreviewBytes-len(b.prefix))]...)
+	}
+	return len(data), nil
+}
+
+type loggedResponse struct {
+	http.ResponseWriter
+	status int
+	body   *bodyCapture
+}
+
+func (w *loggedResponse) WriteHeader(status int) {
+	if w.status == 0 && (status >= 200 || status == http.StatusSwitchingProtocols) {
+		w.status = status
+	}
 	w.ResponseWriter.WriteHeader(status)
 }
 
-func (w *statusWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
+func (w *loggedResponse) Write(data []byte) (int, error) {
+	if w.status == 0 {
+		w.status = http.StatusOK
+	}
+	n, err := w.ResponseWriter.Write(data)
+	if w.body != nil {
+		_, _ = w.body.Write(data[:n])
+	}
+	return n, err
+}
 
-func (t *httpTelemetry) logRequest(r *http.Request, status int, elapsed time.Duration, preview []byte) {
-	if t.verbose == 0 {
-		return
+func (w *loggedResponse) Unwrap() http.ResponseWriter { return w.ResponseWriter }
+
+func (w *loggedResponse) FlushError() error {
+	if w.status == 0 {
+		w.status = http.StatusOK
+	}
+	return http.NewResponseController(w.ResponseWriter).Flush()
+}
+
+func (w *loggedResponse) Flush() { _ = w.FlushError() }
+
+func (t *httpTelemetry) logExchange(r *http.Request, response *loggedResponse, request bodyCapture, elapsed time.Duration) {
+	status := response.status
+	if status == 0 {
+		status = http.StatusOK
 	}
 	attrs := []slog.Attr{slog.String("method", r.Method), slog.String("path", r.URL.Path),
 		slog.Int("status", status), slog.Duration("duration", elapsed)}
-	if t.verbose >= 4 {
-		names := make([]string, 0, len(r.Header))
-		for name := range r.Header {
+	if t.traffic.Enabled(4) {
+		values := t.traffic.Enabled(8)
+		attrs = append(attrs, logHTTPHeaders("request", r.Header, values), logHTTPHeaders("response", response.Header(), values))
+	}
+	if response.body != nil {
+		size := request.size
+		if r.ContentLength >= 0 {
+			size = r.ContentLength
+		}
+		attrs = append(attrs, t.traffic.Body("request_body", size, string(request.prefix)),
+			t.traffic.Body("response_body", response.body.size, string(response.body.prefix)))
+	}
+	t.traffic.Exchange(r.Context(), "http", attrs...)
+}
+
+func logHTTPHeaders(direction string, headers http.Header, includeValues bool) slog.Attr {
+	if !includeValues {
+		names := make([]string, 0, len(headers))
+		for name := range headers {
 			names = append(names, name)
 		}
 		slices.Sort(names)
-		attrs = append(attrs, slog.Any("header_names", names))
+		return slog.Any(direction+"_header_names", names)
 	}
-	if t.verbose >= 8 {
-		attrs = append(attrs, slog.Int64("body_length", r.ContentLength))
-		for _, header := range []string{"Accept", "Content-Type", "Mcp-Protocol-Version"} {
-			if value := r.Header.Get(header); value != "" {
-				attrs = append(attrs, slog.String(header, value))
-			}
+	values := make(http.Header, len(headers))
+	for name, value := range headers {
+		if sensitiveHeader(name) {
+			value = []string{"[redacted]"}
+		}
+		values[name] = value
+	}
+	return slog.Any(direction+"_headers", values)
+}
+
+func sensitiveHeader(name string) bool {
+	name = strings.ToLower(name)
+	switch name {
+	case "referer", "location", "x-clickhouse-key", "x-clickhouse-user":
+		return true
+	}
+	for _, part := range []string{"authorization", "cookie", "token", "api-key", "apikey", "password", "secret", "session-id", "credential"} {
+		if strings.Contains(name, part) {
+			return true
 		}
 	}
-	if len(preview) > 0 {
-		attrs = append(attrs, slog.String("body_preview", string(preview)))
-	}
-	t.logger.LogAttrs(r.Context(), slog.LevelInfo, "MCP HTTP request", attrs...)
+	return false
 }
 
 func (t *httpTelemetry) managementHandler() http.Handler {

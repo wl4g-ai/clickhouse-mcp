@@ -97,16 +97,18 @@ Restart Claude and ask: "What databases are on this ClickHouse?"
 | `--metrics-port` | Management port override. `0` uses `mgmt.port`. |
 | `-c`, `--config` | YAML configuration file |
 | `-E`, `--env-file` | `KEY=VALUE` environment file |
-| `-v`, `--verbose` | HTTP request logging from `0` to `10`. Levels `1–3` log status and duration, `4–7` add header names, `8–9` add selected header values and body length, and `10` adds a request body preview. |
+| `-v`, `--verbose` | Request and response logging from `0` to `10` for HTTP, stdio, and CLI |
 | `-V`, `--version` | Print the version and exit |
 | `--print-default-config` | Print the default YAML and exit |
 | `-h`, `--help` | Show command or tool help |
+
+Exchange logs go to stderr. `-v 0` disables them. Levels `1–3` report the operation, outcome, and duration. Levels `4–7` add HTTP header names, JSON-RPC request IDs, or CLI argument names. Levels `8–9` add body sizes and HTTP header values with sensitive headers redacted. `-v 10` adds up to 2,048 bytes of preview for each request and response, which can include SQL and query results.
 
 ## Configuration
 
 By default, the server reads `~/.clickhouse-mcp/env` and `~/.clickhouse-mcp/config.yaml` if present. On Windows, `~` is `%USERPROFILE%`. Use `--env-file` or `--config` to select a different file. Process environment variables take precedence over the env file, then YAML, then application defaults.
 
-Use `--print-default-config` to see the supported YAML keys. The following environment names work alongside nested overrides such as `MCP__CLICKHOUSE__URL` and `MCP__MGMT__PORT`.
+Use `--print-default-config` to see the YAML sections in order: `server`, `mgmt`, `clickhouse`, and `mcpserver`. The `mcpserver` section contains `query_timeout`, `max_rows`, `mode`, and `log_level`. Existing top-level settings with those names still load, with `mcpserver` taking precedence for matching keys. The environment names below work alongside nested overrides such as `MCP__CLICKHOUSE__URL`, `MCP__MGMT__PORT`, and `MCP__MCPSERVER__QUERY_TIMEOUT`.
 
 | Env var | Default | Description |
 |---|---|---|

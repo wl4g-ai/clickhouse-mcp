@@ -62,30 +62,32 @@ type managementConfig struct {
 	Port    int    `yaml:"port"`
 }
 
+type mcpServerConfig struct {
+	QueryTimeout *string `yaml:"query_timeout"`
+	MaxRows      *int    `yaml:"max_rows"`
+	Mode         *string `yaml:"mode"`
+	LogLevel     *string `yaml:"log_level"`
+}
+
 type fileConfig struct {
+	Server struct {
+		Host string `yaml:"host"`
+	} `yaml:"server"`
+	Mgmt       managementConfig `yaml:"mgmt"`
 	ClickHouse struct {
 		URL      string `yaml:"url"`
 		Username string `yaml:"username"`
 		Password string `yaml:"password"`
 		Database string `yaml:"database"`
 	} `yaml:"clickhouse"`
-	QueryTimeout string `yaml:"query_timeout"`
-	MaxRows      int    `yaml:"max_rows"`
-	Mode         string `yaml:"mode"`
-	LogLevel     string `yaml:"log_level"`
-	Server       struct {
-		Host string `yaml:"host"`
-	} `yaml:"server"`
-	Mgmt managementConfig `yaml:"mgmt"`
+	MCPServer mcpServerConfig `yaml:"mcpserver"`
 }
 
 func defaultConfig() fileConfig {
+	timeout, maxRows, mode, logLevel := "30s", 1000, string(ModeReadOnly), "info"
 	cfg := fileConfig{
-		QueryTimeout: "30s",
-		MaxRows:      1000,
-		Mode:         string(ModeReadOnly),
-		LogLevel:     "info",
-		Mgmt:         managementConfig{Enabled: true, Host: "127.0.0.1", Port: 9991},
+		Mgmt:      managementConfig{Enabled: true, Host: "127.0.0.1", Port: 9991},
+		MCPServer: mcpServerConfig{QueryTimeout: &timeout, MaxRows: &maxRows, Mode: &mode, LogLevel: &logLevel},
 	}
 	cfg.Server.Host = "127.0.0.1"
 	return cfg
@@ -114,24 +116,29 @@ func loadConfig(configPath, envPath string) (*config, error) {
 	if cfg.ClickHouse.Addr == "" {
 		return nil, errors.New("CLICKHOUSE_URL is required")
 	}
-	cfg.ClickHouse.QueryTimeout, err = time.ParseDuration(cmp.Or(env.get("MCP__QUERY_TIMEOUT", "MCP_QUERY_TIMEOUT"), file.QueryTimeout))
+	settings := file.MCPServer
+	timeout := cmp.Or(env.get("MCP__MCPSERVER__QUERY_TIMEOUT", "MCP__QUERY_TIMEOUT", "MCP_QUERY_TIMEOUT"), *settings.QueryTimeout)
+	cfg.ClickHouse.QueryTimeout, err = time.ParseDuration(timeout)
 	if err != nil {
 		return nil, fmt.Errorf("MCP_QUERY_TIMEOUT: %w", err)
 	}
 	if cfg.ClickHouse.QueryTimeout <= 0 {
 		return nil, errors.New("MCP_QUERY_TIMEOUT must be positive")
 	}
-	cfg.ClickHouse.MaxRows, err = strconv.Atoi(cmp.Or(env.get("MCP__MAX_ROWS", "MCP_MAX_ROWS"), strconv.Itoa(file.MaxRows)))
+	maxRows := cmp.Or(env.get("MCP__MCPSERVER__MAX_ROWS", "MCP__MAX_ROWS", "MCP_MAX_ROWS"), strconv.Itoa(*settings.MaxRows))
+	cfg.ClickHouse.MaxRows, err = strconv.Atoi(maxRows)
 	if err != nil {
 		return nil, fmt.Errorf("MCP_MAX_ROWS: %w", err)
 	}
 	if cfg.ClickHouse.MaxRows <= 0 {
 		return nil, errors.New("MCP_MAX_ROWS must be positive")
 	}
-	if err := cfg.Mode.UnmarshalText([]byte(cmp.Or(env.get("MCP__MODE", "MCP_MODE"), file.Mode))); err != nil {
+	mode := cmp.Or(env.get("MCP__MCPSERVER__MODE", "MCP__MODE", "MCP_MODE"), *settings.Mode)
+	if err := cfg.Mode.UnmarshalText([]byte(mode)); err != nil {
 		return nil, fmt.Errorf("MCP_MODE: %w", err)
 	}
-	if err := cfg.LogLevel.UnmarshalText([]byte(cmp.Or(env.get("MCP__LOG_LEVEL", "MCP_LOG_LEVEL"), file.LogLevel))); err != nil {
+	logLevel := cmp.Or(env.get("MCP__MCPSERVER__LOG_LEVEL", "MCP__LOG_LEVEL", "MCP_LOG_LEVEL"), *settings.LogLevel)
+	if err := cfg.LogLevel.UnmarshalText([]byte(logLevel)); err != nil {
 		return nil, fmt.Errorf("MCP_LOG_LEVEL: %w", err)
 	}
 	cfg.Mgmt.Host = cmp.Or(env.get("MCP__MGMT__HOST"), cfg.Mgmt.Host, "127.0.0.1")
@@ -172,10 +179,24 @@ func readYAML(path string, cfg *fileConfig) error {
 		return nil
 	}
 	defer file.Close()
+	defaults := cfg.MCPServer
+	cfg.MCPServer = mcpServerConfig{}
+	// Accept legacy top-level options while giving the nested section priority.
+	document := struct {
+		Config *fileConfig     `yaml:",inline"`
+		Legacy mcpServerConfig `yaml:",inline"`
+	}{Config: cfg}
 	decoder := yaml.NewDecoder(file)
 	decoder.KnownFields(true)
-	if err := decoder.Decode(cfg); err != nil && !errors.Is(err, io.EOF) {
+	if err := decoder.Decode(&document); err != nil && !errors.Is(err, io.EOF) {
 		return fmt.Errorf("parse config %s: %w", file.Name(), err)
+	}
+	current, legacy := cfg.MCPServer, document.Legacy
+	cfg.MCPServer = mcpServerConfig{
+		QueryTimeout: cmp.Or(current.QueryTimeout, legacy.QueryTimeout, defaults.QueryTimeout),
+		MaxRows:      cmp.Or(current.MaxRows, legacy.MaxRows, defaults.MaxRows),
+		Mode:         cmp.Or(current.Mode, legacy.Mode, defaults.Mode),
+		LogLevel:     cmp.Or(current.LogLevel, legacy.LogLevel, defaults.LogLevel),
 	}
 	return nil
 }

@@ -5,10 +5,14 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
+	"slices"
 	"strings"
+	"time"
 
 	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
+	"github.com/wl4g-ai/clickhouse-mcp/internal/requestlog"
 	"github.com/wl4g-ai/clickhouse-mcp/internal/tools"
 	"go.yaml.in/yaml/v3"
 )
@@ -53,7 +57,7 @@ func newCommand() (*cobra.Command, error) {
 	flags.IntVar(&opts.metricsPort, "metrics-port", 0, "Override mgmt.port (0 uses config)")
 	flags.StringVarP(&opts.configPath, "config", "c", "", "Runtime YAML configuration file")
 	flags.StringVarP(&opts.envPath, "env-file", "E", "", "KEY=VALUE environment file")
-	flags.IntVarP(&opts.verbose, "verbose", "v", 0, "HTTP request logging verbosity (0–10)")
+	flags.IntVarP(&opts.verbose, "verbose", "v", 0, "Request and response logging verbosity (0–10)")
 	cmd.Flags().BoolP("version", "V", false, "Print version and exit")
 	cmd.Flags().BoolVar(&printConfig, "print-default-config", false, "Print default config.yaml and exit")
 	if err := addToolCommands(cmd, opts.runTool); err != nil {
@@ -71,10 +75,11 @@ func (opts *commandOptions) serve(cmd *cobra.Command) error {
 		return fmt.Errorf("unknown transport %q (use stdio, http, or cli)", opts.transport)
 	}
 	return opts.withTools(cmd, func(cfg *config, registry *tools.Registry, logger *slog.Logger) error {
+		traffic := requestlog.New(cmd.ErrOrStderr(), opts.verbose)
 		if opts.transport == "http" {
-			return serveHTTP(cmd.Context(), cfg, registry, logger, opts.port, opts.metricsPort, opts.verbose)
+			return serveHTTP(cmd.Context(), cfg, registry, logger, traffic, opts.port, opts.metricsPort)
 		}
-		return serveStdio(cmd.Context(), registry, logger, cmd.InOrStdin(), cmd.OutOrStdout())
+		return serveStdio(cmd.Context(), registry, logger, traffic, cmd.InOrStdin(), cmd.OutOrStdout())
 	})
 }
 
@@ -113,17 +118,34 @@ func (opts *commandOptions) runTool(cmd *cobra.Command, name string, arguments j
 	}
 	return opts.withTools(cmd, func(_ *config, registry *tools.Registry, _ *slog.Logger) error {
 		tool, _ := registry.Get(name)
+		start := time.Now()
 		result, err := tool.Call(cmd.Context(), arguments)
-		if err != nil {
-			return err
-		}
 		lines := make([]string, 0, len(result.Content))
 		for _, content := range result.Content {
 			lines = append(lines, content.Text)
 		}
 		output := strings.Join(lines, "\n")
-		if result.IsError {
-			return errors.New(output)
+		if err == nil && result.IsError {
+			err = errors.New(output)
+		}
+		traffic := requestlog.New(cmd.ErrOrStderr(), opts.verbose)
+		if traffic.Enabled(1) {
+			response := output
+			if err != nil {
+				response = err.Error()
+			}
+			attrs := []slog.Attr{slog.String("tool", name), slog.Duration("duration", time.Since(start)), slog.Bool("is_error", err != nil)}
+			if traffic.Enabled(4) {
+				var fields map[string]json.RawMessage
+				if json.Unmarshal(arguments, &fields) == nil {
+					attrs = append(attrs, slog.Any("argument_names", slices.Sorted(maps.Keys(fields))))
+				}
+			}
+			traffic.Exchange(cmd.Context(), "cli", append(attrs, traffic.Bytes("request_body", arguments),
+				traffic.Body("response_body", int64(len(response)), response))...)
+		}
+		if err != nil {
+			return err
 		}
 		_, err = fmt.Fprintln(cmd.OutOrStdout(), strings.TrimRight(output, "\n"))
 		return err
