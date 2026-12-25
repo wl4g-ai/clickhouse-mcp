@@ -14,7 +14,7 @@ RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH go build \
     -trimpath \
     -ldflags="-s -w -X main.version=${VERSION}" \
     -o /out/mcp-clickhouse \
-    ./cmd/mcp-clickhouse
+    ./cmd/clickhouse-mcp
 
 FROM gcr.io/distroless/static-debian12:nonroot
 
