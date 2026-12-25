@@ -53,7 +53,7 @@ export MCP_MODE=readonly
 For a ClickHouse HTTPS endpoint, set `CLICKHOUSE_URL` to its JDBC URL:
 
 ```bash
-export CLICKHOUSE_URL='jdbc:clickhouse:https://clickhouse.example.com:8443/analytics'
+export CLICKHOUSE_URL='https://clickhouse.example.com:8443/analytics'
 ```
 
 JDBC URLs default to port `8443` for HTTPS and `8123` for HTTP. Specify the port if your endpoint uses a different one, such as `443` for an HTTPS gateway. HTTPS verifies the server certificate. The optional database path and the `user`, `password`, and `database` query parameters supply connection defaults. Nonempty `CLICKHOUSE_USERNAME`, `CLICKHOUSE_PASSWORD`, and `CLICKHOUSE_DATABASE` values take precedence.
