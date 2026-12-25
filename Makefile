@@ -2,7 +2,7 @@
 
 GO       ?= go
 BIN      ?= mcp-clickhouse
-PKG      ?= ./cmd/mcp-clickhouse
+PKG      ?= ./cmd/clickhouse-mcp
 VERSION  ?= dev
 LDFLAGS  := -s -w -X main.version=$(VERSION)
 
