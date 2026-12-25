@@ -32,7 +32,7 @@ func newCommand() (*cobra.Command, error) {
 		SilenceErrors: true,
 		SilenceUsage:  true,
 		Args:          cobra.NoArgs,
-		Example:       "  mcp-clickhouse -t http -p 8080\n  mcp-clickhouse -t cli list\n  mcp-clickhouse -t cli run_query --query='SELECT 1'",
+		Example:       "  clickhouse-mcp -t http -p 8080\n  clickhouse-mcp -t cli list\n  clickhouse-mcp -t cli run_query --query='SELECT 1'",
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			if printConfig {
 				data, err := yaml.Marshal(defaultConfig())

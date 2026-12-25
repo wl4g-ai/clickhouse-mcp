@@ -47,7 +47,7 @@ jobs:
         with:
           name: build-${{ github.run_attempt }}
           path: |
-            mcp-clickhouse
+            clickhouse-mcp
             coverage.out
           if-no-files-found: error
           retention-days: 7
@@ -130,8 +130,8 @@ jobs:
           test "$(docker run --rm "$ref" --version)" = "$PREVIEW_TAG"
           container=$(docker create "$ref")
           trap 'docker rm -f "$container" >/dev/null' EXIT
-          docker cp "$container:/usr/local/bin/mcp-clickhouse" "$RUNNER_TEMP/mcp-clickhouse"
-          CLICKHOUSE_MCP_E2E_BINARY="$RUNNER_TEMP/mcp-clickhouse" make test-e2e
+          docker cp "$container:/usr/local/bin/clickhouse-mcp" "$RUNNER_TEMP/clickhouse-mcp"
+          CLICKHOUSE_MCP_E2E_BINARY="$RUNNER_TEMP/clickhouse-mcp" make test-e2e
       - name: Record the tested preview
         env:
           PR_NUMBER: ${{ github.event.pull_request.number }}

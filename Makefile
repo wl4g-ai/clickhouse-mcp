@@ -1,7 +1,7 @@
 .PHONY: build build-all test test-race test-e2e vet fmt lint cover docker clean help
 
 GO       ?= go
-BIN      ?= mcp-clickhouse
+BIN      ?= ./bin/clickhouse-mcp
 PKG      ?= ./cmd/clickhouse-mcp
 VERSION  ?= dev
 LDFLAGS  := -s -w -X main.version=$(VERSION)
@@ -27,7 +27,7 @@ build-all:
 	@set -e; for os in linux darwin windows; do \
 		for arch in amd64 arm64; do \
 			suffix=; if [ "$$os" = windows ]; then suffix=.exe; fi; \
-			CGO_ENABLED=0 GOOS=$$os GOARCH=$$arch $(MAKE) build BIN="bin/mcp-clickhouse-$$os-$$arch-$(VERSION)$$suffix"; \
+			CGO_ENABLED=0 GOOS=$$os GOARCH=$$arch $(MAKE) build BIN="bin/clickhouse-mcp-$$os-$$arch-$(VERSION)$$suffix"; \
 		done; \
 	done
 
@@ -55,7 +55,7 @@ cover:
 	@echo "open coverage.html"
 
 docker:
-	docker build --build-arg VERSION=$(VERSION) -t mcp-clickhouse:$(VERSION) .
+	docker build --build-arg VERSION=$(VERSION) -t clickhouse-mcp:$(VERSION) .
 
 clean:
 	rm -f $(BIN) coverage.out coverage.html

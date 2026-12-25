@@ -42,7 +42,7 @@ def verify(compose, username, password):
             "exec", "--detach" if detached else "-T",
             "-e", f"CLICKHOUSE_URL={address}", "-e", "CLICKHOUSE_USERNAME=",
             "-e", "CLICKHOUSE_PASSWORD=", "-e", "CLICKHOUSE_DATABASE=", "-e", "MCP_MODE=readonly",
-            "-e", f"SSL_CERT_FILE={cert_file}", "clickhouse", "/opt/e2e/mcp-clickhouse", *args,
+            "-e", f"SSL_CERT_FILE={cert_file}", "clickhouse", "/opt/e2e/clickhouse-mcp", *args,
             capture_output=True, **kwargs,
         )
 
@@ -56,7 +56,7 @@ def verify(compose, username, password):
         responses = [json.loads(line) for line in process.stdout.splitlines()]
         if [response["id"] for response in responses] != list(range(1, 9)):
             raise ValueError("unexpected MCP response IDs")
-        if responses[0]["result"]["serverInfo"]["name"] != "mcp-clickhouse":
+        if responses[0]["result"]["serverInfo"]["name"] != "clickhouse-mcp":
             raise ValueError("unexpected server name")
         tools = {tool["name"] for tool in responses[1]["result"]["tools"]}
         if not {"list_tables", "describe_table", "get_table_stats", "run_query"} <= tools:
@@ -125,7 +125,7 @@ def verify_http(compose):
 
     initialized = post(rpc(1, "initialize", protocolVersion="2025-11-25", capabilities={},
                            clientInfo={"name": "clickhouse-e2e", "version": "1"}))
-    if not initialized or initialized.get("result", {}).get("serverInfo", {}).get("name") != "mcp-clickhouse":
+    if not initialized or initialized.get("result", {}).get("serverInfo", {}).get("name") != "clickhouse-mcp":
         raise RuntimeError(f"HTTP MCP initialization failed\n{initialized}")
     headers = ("--header=MCP-Protocol-Version: " + initialized["result"]["protocolVersion"],)
     post({"jsonrpc": "2.0", "method": "notifications/initialized"}, *headers)
