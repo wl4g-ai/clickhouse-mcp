@@ -13,12 +13,12 @@ ARG TARGETARCH
 RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH go build \
     -trimpath \
     -ldflags="-s -w -X main.version=${VERSION}" \
-    -o /out/mcp-clickhouse \
+    -o /out/clickhouse-mcp \
     ./cmd/clickhouse-mcp
 
 FROM gcr.io/distroless/static-debian12:nonroot
 
-COPY --from=builder /out/mcp-clickhouse /usr/local/bin/mcp-clickhouse
+COPY --from=builder /out/clickhouse-mcp /usr/local/bin/clickhouse-mcp
 
 USER nonroot:nonroot
-ENTRYPOINT ["/usr/local/bin/mcp-clickhouse"]
+ENTRYPOINT ["/usr/local/bin/clickhouse-mcp"]

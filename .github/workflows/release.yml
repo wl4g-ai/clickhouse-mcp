@@ -173,7 +173,7 @@ jobs:
           generate_release_notes: true
           fail_on_unmatched_files: true
           overwrite_files: false
-          files: bin/mcp-clickhouse-*
+          files: bin/clickhouse-mcp-*
       - name: Update the latest image tag
         env:
           GH_TOKEN: ${{ github.token }}

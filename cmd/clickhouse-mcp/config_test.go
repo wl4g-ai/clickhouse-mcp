@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -64,7 +65,7 @@ func TestMode_UnmarshalText(t *testing.T) {
 }
 
 func TestLoadConfig(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
+	setTestHome(t)
 	cases := []struct {
 		name    string
 		env     map[string]string
@@ -236,9 +237,50 @@ func TestLoadConfig(t *testing.T) {
 	}
 }
 
+func TestLoadConfigDefaultFiles(t *testing.T) {
+	clearConfigEnv(t)
+	dir := filepath.Join(setTestHome(t), ".clickhouse-mcp")
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "config.yaml"), []byte("clickhouse:\n  url: yaml-host:9000\n  database: metrics\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "env"), []byte("CLICKHOUSE_URL=env-host:9000\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := loadConfig("", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.ClickHouse.Addr != "env-host:9000" || cfg.ClickHouse.Database != "metrics" {
+		t.Errorf("unexpected settings from the default env and YAML files: URL=%q database=%q", cfg.ClickHouse.Addr, cfg.ClickHouse.Database)
+	}
+}
+
+func TestLoadConfigMissingExplicitFile(t *testing.T) {
+	missing := t.TempDir()
+	setTestHome(t)
+	for _, paths := range [][2]string{{filepath.Join(missing, "config.yaml"), ""}, {"", filepath.Join(missing, "env")}} {
+		if _, err := loadConfig(paths[0], paths[1]); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("loadConfig(%q, %q) error = %v, want file not found", paths[0], paths[1], err)
+		}
+	}
+}
+
 func TestLoadConfigFilesPrecedence(t *testing.T) {
 	clearConfigEnv(t)
-	dir := t.TempDir()
+	dir := setTestHome(t)
+	defaultDir := filepath.Join(dir, ".clickhouse-mcp")
+	if err := os.Mkdir(defaultDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(defaultDir, "config.yaml"), []byte("invalid_yaml_setting: true\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(defaultDir, "env"), []byte("invalid environment assignment\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	configPath := filepath.Join(dir, "config.yaml")
 	envPath := filepath.Join(dir, "settings.env")
 	yaml := `clickhouse:
@@ -268,6 +310,14 @@ mgmt:
 	if cfg.ClickHouse.QueryTimeout != 15*time.Second || cfg.ClickHouse.MaxRows != 1000 || cfg.Mgmt.Enabled || cfg.Mgmt.Port != 9191 {
 		t.Error("unexpected YAML settings or application defaults")
 	}
+}
+
+func setTestHome(t *testing.T) string {
+	t.Helper()
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	return home
 }
 
 func clearConfigEnv(t *testing.T) {

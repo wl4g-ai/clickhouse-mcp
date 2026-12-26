@@ -148,27 +148,34 @@ func loadConfig(configPath, envPath string) (*config, error) {
 	return cfg, nil
 }
 
+func openConfigFile(path, defaultName string) (*os.File, error) {
+	if path != "" {
+		return os.Open(path)
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return nil, nil
+	}
+	file, err := os.Open(filepath.Join(home, ".clickhouse-mcp", defaultName))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	return file, err
+}
+
 func readYAML(path string, cfg *fileConfig) error {
-	implicit := path == ""
-	if implicit {
-		home, err := os.UserHomeDir()
-		if err != nil {
-			return nil
-		}
-		path = filepath.Join(home, "."+serverName, "config.yaml")
-	}
-	file, err := os.Open(path)
-	if implicit && errors.Is(err, os.ErrNotExist) {
-		return nil
-	}
+	file, err := openConfigFile(path, "config.yaml")
 	if err != nil {
 		return fmt.Errorf("read config: %w", err)
+	}
+	if file == nil {
+		return nil
 	}
 	defer file.Close()
 	decoder := yaml.NewDecoder(file)
 	decoder.KnownFields(true)
 	if err := decoder.Decode(cfg); err != nil && !errors.Is(err, io.EOF) {
-		return fmt.Errorf("parse config %s: %w", path, err)
+		return fmt.Errorf("parse config %s: %w", file.Name(), err)
 	}
 	return nil
 }
@@ -190,12 +197,12 @@ func (env envFile) get(keys ...string) string {
 }
 
 func readEnvFile(path string) (envFile, error) {
-	if path == "" {
-		return nil, nil
-	}
-	file, err := os.Open(path)
+	file, err := openConfigFile(path, "env")
 	if err != nil {
 		return nil, fmt.Errorf("read env file: %w", err)
+	}
+	if file == nil {
+		return nil, nil
 	}
 	defer file.Close()
 	values := make(envFile)

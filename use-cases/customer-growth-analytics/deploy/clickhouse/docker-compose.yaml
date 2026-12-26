@@ -12,7 +12,7 @@ services:
       - ${CLICKHOUSE_MCP_E2E_DIR:?Run runner.py}/ca.crt:/opt/e2e/ca.crt:ro
       - ${CLICKHOUSE_MCP_E2E_DIR:?Run runner.py}/server.crt:/opt/e2e/server.crt:ro
       - ${CLICKHOUSE_MCP_E2E_DIR:?Run runner.py}/server.key:/opt/e2e/server.key:ro
-      - ${CLICKHOUSE_MCP_E2E_DIR:?Run runner.py}/mcp-clickhouse:/opt/e2e/mcp-clickhouse:ro
+      - ${CLICKHOUSE_MCP_E2E_DIR:?Run runner.py}/clickhouse-mcp:/opt/e2e/clickhouse-mcp:ro
     healthcheck:
       test: [CMD, clickhouse, client, --query, SELECT 1,
              --user, "${CLICKHOUSE_MCP_E2E_USER:?Run runner.py}",

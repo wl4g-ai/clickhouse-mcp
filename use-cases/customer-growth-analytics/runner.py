@@ -63,7 +63,7 @@ def run(work_dir):
 
     image = compose("config", "--images", check=True, capture_output=True).stdout.strip()
     arch = ensure_image(image)
-    binary = work_dir / "mcp-clickhouse"
+    binary = work_dir / "clickhouse-mcp"
     if prebuilt := os.environ.get("CLICKHOUSE_MCP_E2E_BINARY"):
         print(f"Testing the supplied MCP binary with {image}", flush=True)
         shutil.copy2(prebuilt, binary)

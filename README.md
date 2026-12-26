@@ -38,7 +38,7 @@ make build
 Or with Docker:
 
 ```bash
-docker build -t mcp-clickhouse:dev .
+docker build -t clickhouse-mcp:dev .
 ```
 
 ### Configure
@@ -66,7 +66,7 @@ Add to `claude_desktop_config.json`:
 {
   "mcpServers": {
     "clickhouse": {
-      "command": "/path/to/mcp-clickhouse",
+      "command": "/path/to/clickhouse-mcp",
       "env": {
         "CLICKHOUSE_URL": "localhost:9000"
       }
@@ -80,12 +80,12 @@ Restart Claude and ask: "What databases are on this ClickHouse?"
 ### Run from the command line
 
 ```bash
-./mcp-clickhouse --transport=stdio
-./mcp-clickhouse -t http -p 8080 --metrics-port 9991
-./mcp-clickhouse -t cli list
-./mcp-clickhouse --transport cli list_tables --database analytics
-./mcp-clickhouse -t cli run_query --query='SELECT 1'
-./mcp-clickhouse -t cli describe_table --help
+./clickhouse-mcp --transport=stdio
+./clickhouse-mcp -t http -p 8080 --metrics-port 9991
+./clickhouse-mcp -t cli list
+./clickhouse-mcp --transport cli list_tables --database analytics
+./clickhouse-mcp -t cli run_query --query='SELECT 1'
+./clickhouse-mcp -t cli describe_table --help
 ```
 
 `stdio` is the default. HTTP mode exposes Streamable MCP at `http://127.0.0.1:8080/mcp`. The management listener serves `/health` and `/metrics` on `127.0.0.1:9991` by default. Set `server.host` or `mgmt.host` in YAML to change the bind address, and `mgmt.enabled: false` to disable the management listener.
@@ -104,7 +104,9 @@ Restart Claude and ask: "What databases are on this ClickHouse?"
 
 ## Configuration
 
-The process environment takes precedence over `--env-file`, followed by YAML and application defaults. The default YAML path is `~/.mcp-clickhouse/config.yaml`. Use `--print-default-config` to see the supported keys. The following environment names continue to work alongside nested overrides such as `MCP__CLICKHOUSE__URL` and `MCP__MGMT__PORT`.
+By default, the server reads `~/.clickhouse-mcp/env` and `~/.clickhouse-mcp/config.yaml` if present. On Windows, `~` is `%USERPROFILE%`. Use `--env-file` or `--config` to select a different file. Process environment variables take precedence over the env file, then YAML, then application defaults.
+
+Use `--print-default-config` to see the supported YAML keys. The following environment names work alongside nested overrides such as `MCP__CLICKHOUSE__URL` and `MCP__MGMT__PORT`.
 
 | Env var | Default | Description |
 |---|---|---|

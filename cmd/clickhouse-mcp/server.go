@@ -28,7 +28,7 @@ func withRegistry(ctx context.Context, cfg *config, logger *slog.Logger, run fun
 	}()
 
 	registry := newRegistry(client, cfg.Mode == ModeReadOnly)
-	logger.Info("mcp-clickhouse ready",
+	logger.Info("clickhouse-mcp ready",
 		"version", version,
 		"tools", len(registry.Definitions()),
 		"query_timeout", cfg.ClickHouse.QueryTimeout,

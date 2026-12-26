@@ -1,4 +1,4 @@
-// Command mcp-clickhouse is a Model Context Protocol server that exposes
+// Command clickhouse-mcp is a Model Context Protocol server that exposes
 // a ClickHouse instance to MCP clients and command-line tools.
 package main
 
@@ -10,7 +10,7 @@ import (
 	"syscall"
 )
 
-const serverName = "mcp-clickhouse"
+const serverName = "clickhouse-mcp"
 
 var version = "0.1.0"
 

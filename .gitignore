@@ -36,7 +36,7 @@ go.work.sum
 # Build output
 /bin/
 /dist/
-/mcp-clickhouse
+/clickhouse-mcp
 
 # Vendored deps (we use modules)
 /vendor/
