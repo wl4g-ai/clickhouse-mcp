@@ -9,6 +9,8 @@ import (
 	"log/slog"
 	"strings"
 	"testing"
+
+	"github.com/wl4g-ai/clickhouse-mcp/internal/requestlog"
 )
 
 func run(t *testing.T, register func(*Server), input string) []Response {
@@ -243,5 +245,30 @@ func TestServer_NilLoggerSafe(t *testing.T) {
 	}
 	if !strings.Contains(out.String(), `"result":"ok"`) {
 		t.Errorf("expected ok response, got %s", out.String())
+	}
+}
+
+func TestServerTrafficLogKeepsStdioFramesSeparate(t *testing.T) {
+	var logs, out bytes.Buffer
+	s := NewServer(nil)
+	s.SetTrafficLogger(requestlog.New(&logs, 10))
+	s.Handle("echo", func(_ context.Context, _ json.RawMessage) (any, error) { return "response-fixture", nil })
+	request := `{"jsonrpc":"2.0","id":13,"method":"echo","params":{"value":"request-fixture"}}`
+	if err := s.Serve(context.Background(), strings.NewReader(request+"\n"), &out); err != nil {
+		t.Fatal(err)
+	}
+	var entry struct {
+		Transport string                   `json:"transport"`
+		RequestID int                      `json:"request_id"`
+		Request   struct{ Preview string } `json:"request_body"`
+		Response  struct{ Preview string } `json:"response_body"`
+	}
+	if err := json.Unmarshal(logs.Bytes(), &entry); err != nil {
+		t.Fatal(err)
+	}
+	response := `{"jsonrpc":"2.0","id":13,"result":"response-fixture"}`
+	if out.String() != response+"\n" || entry.Transport != "stdio" || entry.RequestID != 13 ||
+		entry.Request.Preview != request || entry.Response.Preview != response {
+		t.Fatalf("stdio exchange mismatch: stdout=%q logs=%s", &out, &logs)
 	}
 }

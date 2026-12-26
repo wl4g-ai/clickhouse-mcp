@@ -46,11 +46,13 @@ def verify(compose, username, password):
             capture_output=True, **kwargs,
         )
 
-    process = run_mcp("--transport=stdio", input=payload)
+    process = run_mcp("--transport=stdio", "-v10", input=payload)
     if process.returncode:
         raise RuntimeError(process.stderr.strip())
     if password in process.stderr or params.partition("password=")[2] in process.stderr:
         raise RuntimeError("The MCP logs contain test credentials")
+    if '"transport":"stdio"' not in process.stderr or '"response_body"' not in process.stderr:
+        raise RuntimeError("The stdio exchange log is missing from stderr")
 
     try:
         responses = [json.loads(line) for line in process.stdout.splitlines()]
@@ -87,12 +89,14 @@ def verify(compose, username, password):
 
     print("PASS: stdio JDBC HTTPS authentication, analytics, read-only guard, and certificate verification")
 
-    cli = run_mcp("-t", "cli", "run_query", "--query=SELECT count() AS row_count FROM customer_growth")
+    cli = run_mcp("-t", "cli", "-v10", "run_query", "--query=SELECT count() AS row_count FROM customer_growth")
     if cli.returncode or "| 3 |" not in cli.stdout:
         raise RuntimeError(f"CLI query failed\n{cli.stderr}\n{cli.stdout}")
+    if '"transport":"cli"' not in cli.stderr or '"response_body"' not in cli.stderr:
+        raise RuntimeError("The CLI exchange log is missing from stderr")
     print("PASS: CLI query with GNU-style tool flags")
 
-    started = run_mcp("-t", "http", "-p", "18080", "--metrics-port=19991", detached=True)
+    started = run_mcp("-t", "http", "-p", "18080", "--metrics-port=19991", "-v10", detached=True)
     if started.returncode:
         raise RuntimeError(f"HTTP server failed to start\n{started.stderr}")
     verify_http(compose)

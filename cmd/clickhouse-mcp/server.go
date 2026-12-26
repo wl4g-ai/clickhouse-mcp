@@ -9,6 +9,7 @@ import (
 
 	"github.com/wl4g-ai/clickhouse-mcp/internal/clickhouse"
 	"github.com/wl4g-ai/clickhouse-mcp/internal/mcp"
+	"github.com/wl4g-ai/clickhouse-mcp/internal/requestlog"
 	"github.com/wl4g-ai/clickhouse-mcp/internal/tools"
 )
 
@@ -47,8 +48,9 @@ func newRegistry(db clickhouse.Querier, readOnly bool) *tools.Registry {
 	return registry
 }
 
-func serveStdio(ctx context.Context, registry *tools.Registry, logger *slog.Logger, in io.Reader, out io.Writer) error {
+func serveStdio(ctx context.Context, registry *tools.Registry, logger *slog.Logger, traffic *requestlog.Logger, in io.Reader, out io.Writer) error {
 	server := mcp.NewServer(logger)
+	server.SetTrafficLogger(traffic)
 	registerHandlers(server, registry, logger)
 	return server.Serve(ctx, in, out)
 }

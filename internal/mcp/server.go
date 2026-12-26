@@ -9,12 +9,16 @@ import (
 	"io"
 	"log/slog"
 	"sync"
+	"time"
+
+	"github.com/wl4g-ai/clickhouse-mcp/internal/requestlog"
 )
 
 type HandlerFunc func(ctx context.Context, params json.RawMessage) (any, error)
 
 type Server struct {
 	logger   *slog.Logger
+	traffic  *requestlog.Logger
 	handlers map[string]HandlerFunc
 
 	mu  sync.Mutex
@@ -33,6 +37,11 @@ func NewServer(logger *slog.Logger) *Server {
 
 func (s *Server) Handle(method string, fn HandlerFunc) {
 	s.handlers[method] = fn
+}
+
+// SetTrafficLogger enables diagnostics before serving a stream.
+func (s *Server) SetTrafficLogger(logger *requestlog.Logger) {
+	s.traffic = logger
 }
 
 func (s *Server) Serve(ctx context.Context, in io.Reader, out io.Writer) error {
@@ -54,25 +63,43 @@ func (s *Server) Serve(ctx context.Context, in io.Reader, out io.Writer) error {
 }
 
 func (s *Server) dispatch(ctx context.Context, line []byte) {
+	start := time.Now()
 	var req Request
-	if err := json.Unmarshal(line, &req); err != nil {
-		s.writeError(nil, CodeParseError, "parse error", err.Error())
-		return
+	response := s.handleRequest(ctx, line, &req)
+	var reply []byte
+	if response != nil {
+		reply = s.write(response)
 	}
+	if s.traffic.Enabled(1) {
+		attrs := []slog.Attr{slog.String("method", req.Method), slog.Duration("duration", time.Since(start)),
+			slog.Bool("has_response", response != nil)}
+		if response != nil && response.Error != nil {
+			attrs = append(attrs, slog.Int("rpc_error_code", response.Error.Code))
+		}
+		if s.traffic.Enabled(4) && len(req.ID) > 0 {
+			attrs = append(attrs, slog.Any("request_id", req.ID))
+		}
+		s.traffic.Exchange(ctx, "stdio", append(attrs, s.traffic.Bytes("request_body", line), s.traffic.Bytes("response_body", reply))...)
+	}
+}
 
+func (s *Server) handleRequest(ctx context.Context, line []byte, req *Request) *Response {
+	if err := json.Unmarshal(line, req); err != nil {
+		return errorResponse(nil, CodeParseError, "parse error", err.Error())
+	}
 	if err := req.Validate(); err != nil {
 		if !req.IsNotification() {
-			s.writeError(req.ID, CodeInvalidRequest, "invalid request", err.Error())
+			return errorResponse(req.ID, CodeInvalidRequest, "invalid request", err.Error())
 		}
-		return
+		return nil
 	}
 
 	fn, ok := s.handlers[req.Method]
 	if !ok {
 		if !req.IsNotification() {
-			s.writeError(req.ID, CodeMethodNotFound, "method not found", req.Method)
+			return errorResponse(req.ID, CodeMethodNotFound, "method not found", req.Method)
 		}
-		return
+		return nil
 	}
 
 	result, err := fn(ctx, req.Params)
@@ -81,32 +108,25 @@ func (s *Server) dispatch(ctx context.Context, line []byte) {
 			s.logger.Warn("notification handler failed",
 				"method", req.Method, "err", err)
 		}
-		return
+		return nil
 	}
 
 	if err != nil {
 		var rpcErr *Error
 		if errors.As(err, &rpcErr) {
-			s.writeFullError(req.ID, rpcErr)
-			return
+			return &Response{JSONRPC: JSONRPCVersion, ID: req.ID, Error: rpcErr}
 		}
-		s.writeError(req.ID, CodeInternalError, "internal error", err.Error())
-		return
+		return errorResponse(req.ID, CodeInternalError, "internal error", err.Error())
 	}
 
-	s.writeResult(req.ID, result)
-}
-
-func (s *Server) writeResult(id json.RawMessage, result any) {
 	raw, err := json.Marshal(result)
 	if err != nil {
-		s.writeError(id, CodeInternalError, "marshal error", err.Error())
-		return
+		return errorResponse(req.ID, CodeInternalError, "marshal error", err.Error())
 	}
-	s.write(Response{JSONRPC: JSONRPCVersion, ID: id, Result: raw})
+	return &Response{JSONRPC: JSONRPCVersion, ID: req.ID, Result: raw}
 }
 
-func (s *Server) writeError(id json.RawMessage, code int, message, data string) {
+func errorResponse(id json.RawMessage, code int, message, data string) *Response {
 	e := &Error{Code: code, Message: message}
 	if data != "" {
 		raw, err := json.Marshal(data)
@@ -114,22 +134,25 @@ func (s *Server) writeError(id json.RawMessage, code int, message, data string) 
 			e.Data = raw
 		}
 	}
-	s.write(Response{JSONRPC: JSONRPCVersion, ID: id, Error: e})
+	return &Response{JSONRPC: JSONRPCVersion, ID: id, Error: e}
 }
 
-func (s *Server) writeFullError(id json.RawMessage, e *Error) {
-	s.write(Response{JSONRPC: JSONRPCVersion, ID: id, Error: e})
-}
-
-func (s *Server) write(resp Response) {
+func (s *Server) write(resp *Response) []byte {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	if err := json.NewEncoder(s.out).Encode(resp); err != nil {
+	data, err := json.Marshal(resp)
+	if err != nil {
 		s.logger.Error("write response", "err", err)
-		return
+		return nil
+	}
+	if _, err := s.out.Write(append(data, '\n')); err != nil {
+		s.logger.Error("write response", "err", err)
+		return nil
 	}
 	if err := s.out.Flush(); err != nil {
 		s.logger.Error("flush response", "err", err)
+		return nil
 	}
+	return data
 }

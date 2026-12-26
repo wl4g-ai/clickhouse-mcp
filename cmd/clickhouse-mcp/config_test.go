@@ -1,13 +1,17 @@
 package main
 
 import (
+	"bytes"
 	"errors"
 	"log/slog"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
+
+	"go.yaml.in/yaml/v3"
 )
 
 func TestMode_IsValid(t *testing.T) {
@@ -312,6 +316,65 @@ mgmt:
 	}
 }
 
+func TestLoadNestedMCPServerConfig(t *testing.T) {
+	clearConfigEnv(t)
+	path := filepath.Join(setTestHome(t), "config.yaml")
+	data := `clickhouse:
+  url: yaml-host:9000
+query_timeout: 10s
+mode: readwrite
+mcpserver:
+  query_timeout: 15s
+  max_rows: 200
+  log_level: warn
+`
+	if err := os.WriteFile(path, []byte(data), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("MCP_MAX_ROWS", "300")
+	t.Setenv("MCP__MCPSERVER__MAX_ROWS", "400")
+	cfg, err := loadConfig(path, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.ClickHouse.QueryTimeout != 15*time.Second || cfg.ClickHouse.MaxRows != 400 ||
+		cfg.Mode != ModeReadWrite || cfg.LogLevel != slog.LevelWarn {
+		t.Error("unexpected settings after applying nested YAML and environment overrides")
+	}
+}
+
+func TestPrintDefaultConfigOrder(t *testing.T) {
+	cmd, err := newCommand()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var output bytes.Buffer
+	cmd.SetOut(&output)
+	cmd.SetArgs([]string{"--print-default-config"})
+	if err := cmd.Execute(); err != nil {
+		t.Fatal(err)
+	}
+	var document yaml.Node
+	if err := yaml.Unmarshal(output.Bytes(), &document); err != nil {
+		t.Fatal(err)
+	}
+	sectionKeys := func(node *yaml.Node) []string {
+		keys := make([]string, 0, len(node.Content)/2)
+		for i := 0; i < len(node.Content); i += 2 {
+			keys = append(keys, node.Content[i].Value)
+		}
+		return keys
+	}
+	root := document.Content[0]
+	if sections := sectionKeys(root); !slices.Equal(sections, []string{"server", "mgmt", "clickhouse", "mcpserver"}) {
+		t.Fatalf("default section order = %v", sections)
+	}
+	last := root.Content[len(root.Content)-1]
+	if keys := sectionKeys(last); !slices.Equal(keys, []string{"query_timeout", "max_rows", "mode", "log_level"}) {
+		t.Errorf("mcpserver keys = %v", keys)
+	}
+}
+
 func setTestHome(t *testing.T) string {
 	t.Helper()
 	home := t.TempDir()
@@ -339,6 +402,10 @@ func clearConfigEnv(t *testing.T) {
 		"MCP__MAX_ROWS",
 		"MCP__MODE",
 		"MCP__LOG_LEVEL",
+		"MCP__MCPSERVER__QUERY_TIMEOUT",
+		"MCP__MCPSERVER__MAX_ROWS",
+		"MCP__MCPSERVER__MODE",
+		"MCP__MCPSERVER__LOG_LEVEL",
 		"MCP__SERVER__HOST",
 		"MCP__MGMT__ENABLED",
 		"MCP__MGMT__HOST",
