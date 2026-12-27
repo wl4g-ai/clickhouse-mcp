@@ -123,3 +123,19 @@ func TestOpenRejectsMalformedURLWithoutCredentials(t *testing.T) {
 		}
 	}
 }
+
+func TestOptionalTLSFilesRequireHTTPS(t *testing.T) {
+	for _, addr := range []string{"localhost:9000", "http://localhost:8123"} {
+		cfg := Config{Addr: addr, TLS: TLSConfig{CAFile: "fixture.pem"}}
+		if _, err := cfg.connectionOptions(); err == nil || !strings.Contains(err.Error(), "require an HTTPS connection") {
+			t.Errorf("addr %s: expected TLS configuration rejection, got %v", addr, err)
+		}
+	}
+}
+
+func TestTLSClientCertificateRequiresKey(t *testing.T) {
+	cfg := Config{Addr: "https://localhost", TLS: TLSConfig{ClientCertFile: "fixture.crt"}}
+	if _, err := cfg.connectionOptions(); err == nil || !strings.Contains(err.Error(), "certificate and key files") {
+		t.Fatalf("expected incomplete certificate pair to fail, got %v", err)
+	}
+}

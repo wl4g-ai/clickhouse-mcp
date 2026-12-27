@@ -220,7 +220,7 @@ func TestLoadConfig(t *testing.T) {
 				t.Setenv(k, v)
 			}
 
-			cfg, err := loadConfig("", "")
+			cfg, err := loadConfig("", "", "")
 
 			switch {
 			case tc.wantErr != "" && err == nil:
@@ -253,7 +253,7 @@ func TestLoadConfigDefaultFiles(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "env"), []byte("CLICKHOUSE_URL=env-host:9000\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	cfg, err := loadConfig("", "")
+	cfg, err := loadConfig("", "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -266,7 +266,7 @@ func TestLoadConfigMissingExplicitFile(t *testing.T) {
 	missing := t.TempDir()
 	setTestHome(t)
 	for _, paths := range [][2]string{{filepath.Join(missing, "config.yaml"), ""}, {"", filepath.Join(missing, "env")}} {
-		if _, err := loadConfig(paths[0], paths[1]); !errors.Is(err, os.ErrNotExist) {
+		if _, err := loadConfig(paths[0], paths[1], ""); !errors.Is(err, os.ErrNotExist) {
 			t.Errorf("loadConfig(%q, %q) error = %v, want file not found", paths[0], paths[1], err)
 		}
 	}
@@ -303,7 +303,7 @@ mgmt:
 		t.Fatal(err)
 	}
 	t.Setenv("CLICKHOUSE_URL", "process-host:9000")
-	cfg, err := loadConfig(configPath, envPath)
+	cfg, err := loadConfig(configPath, envPath, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -333,7 +333,7 @@ mcpserver:
 	}
 	t.Setenv("MCP_MAX_ROWS", "300")
 	t.Setenv("MCP__MCPSERVER__MAX_ROWS", "400")
-	cfg, err := loadConfig(path, "")
+	cfg, err := loadConfig(path, "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -366,12 +366,21 @@ func TestPrintDefaultConfigOrder(t *testing.T) {
 		return keys
 	}
 	root := document.Content[0]
-	if sections := sectionKeys(root); !slices.Equal(sections, []string{"server", "mgmt", "clickhouse", "mcpserver"}) {
+	if sections := sectionKeys(root); !slices.Equal(sections, []string{"server", "logging", "mgmt", "backends", "mcpserver"}) {
 		t.Fatalf("default section order = %v", sections)
 	}
 	last := root.Content[len(root.Content)-1]
-	if keys := sectionKeys(last); !slices.Equal(keys, []string{"query_timeout", "max_rows", "mode", "log_level"}) {
+	if keys := sectionKeys(last); !slices.Equal(keys, []string{"log_level"}) {
 		t.Errorf("mcpserver keys = %v", keys)
+	}
+	var config fileConfig
+	if err := yaml.Unmarshal(output.Bytes(), &config); err != nil {
+		t.Fatal(err)
+	}
+	local, ok := config.Backends["local"]
+	if !ok || local.URL != "localhost:9000" || local.Query.QueryTimeout == nil || *local.Query.QueryTimeout != "30s" ||
+		local.Query.MaxRows == nil || *local.Query.MaxRows != 1000 || local.Query.Mode == nil || *local.Query.Mode != "readonly" {
+		t.Errorf("unexpected local backend defaults: %s", &output)
 	}
 }
 
@@ -407,6 +416,7 @@ func clearConfigEnv(t *testing.T) {
 		"MCP__MCPSERVER__MODE",
 		"MCP__MCPSERVER__LOG_LEVEL",
 		"MCP__SERVER__HOST",
+		"MCP__LOGGING__LEVEL",
 		"MCP__MGMT__ENABLED",
 		"MCP__MGMT__HOST",
 		"MCP__MGMT__PORT",

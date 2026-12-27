@@ -50,8 +50,10 @@ func (m *Mode) UnmarshalText(text []byte) error {
 
 type config struct {
 	ClickHouse clickhouse.Config
+	Backend    string
 	Mode       Mode
 	LogLevel   slog.Level
+	Verbose    int
 	HTTPHost   string
 	Mgmt       managementConfig
 }
@@ -62,39 +64,67 @@ type managementConfig struct {
 	Port    int    `yaml:"port"`
 }
 
+type querySettings struct {
+	QueryTimeout *string `yaml:"query_timeout,omitempty"`
+	MaxRows      *int    `yaml:"max_rows,omitempty"`
+	Mode         *string `yaml:"mode,omitempty"`
+}
+
+func defaultQuerySettings() querySettings {
+	timeout, maxRows, mode := "30s", 1000, string(ModeReadOnly)
+	return querySettings{QueryTimeout: &timeout, MaxRows: &maxRows, Mode: &mode}
+}
+
+func (q querySettings) withDefaults(fallback querySettings) querySettings {
+	return querySettings{
+		QueryTimeout: cmp.Or(q.QueryTimeout, fallback.QueryTimeout),
+		MaxRows:      cmp.Or(q.MaxRows, fallback.MaxRows),
+		Mode:         cmp.Or(q.Mode, fallback.Mode),
+	}
+}
+
 type mcpServerConfig struct {
-	QueryTimeout *string `yaml:"query_timeout"`
-	MaxRows      *int    `yaml:"max_rows"`
-	Mode         *string `yaml:"mode"`
-	LogLevel     *string `yaml:"log_level"`
+	Query    querySettings `yaml:",inline"`
+	LogLevel *string       `yaml:"log_level,omitempty"`
 }
 
 type fileConfig struct {
 	Server struct {
 		Host string `yaml:"host"`
 	} `yaml:"server"`
+	Logging struct {
+		Level int `yaml:"level"`
+	} `yaml:"logging"`
 	Mgmt       managementConfig `yaml:"mgmt"`
 	ClickHouse struct {
 		URL      string `yaml:"url"`
 		Username string `yaml:"username"`
 		Password string `yaml:"password"`
 		Database string `yaml:"database"`
-	} `yaml:"clickhouse"`
-	MCPServer mcpServerConfig `yaml:"mcpserver"`
+	} `yaml:"clickhouse,omitempty"`
+	Backends  map[string]backendConfig `yaml:"backends,omitempty"`
+	MCPServer mcpServerConfig          `yaml:"mcpserver"`
 }
 
 func defaultConfig() fileConfig {
-	timeout, maxRows, mode, logLevel := "30s", 1000, string(ModeReadOnly), "info"
+	logLevel := "info"
 	cfg := fileConfig{
 		Mgmt:      managementConfig{Enabled: true, Host: "127.0.0.1", Port: 9991},
-		MCPServer: mcpServerConfig{QueryTimeout: &timeout, MaxRows: &maxRows, Mode: &mode, LogLevel: &logLevel},
+		MCPServer: mcpServerConfig{Query: defaultQuerySettings(), LogLevel: &logLevel},
 	}
 	cfg.Server.Host = "127.0.0.1"
 	return cfg
 }
 
+func defaultProfileConfig() fileConfig {
+	cfg := defaultConfig()
+	cfg.Backends = map[string]backendConfig{"local": {URL: "localhost:9000", Query: cfg.MCPServer.Query}}
+	cfg.MCPServer.Query = querySettings{}
+	return cfg
+}
+
 // loadConfig gives the process environment precedence over the env file and YAML.
-func loadConfig(configPath, envPath string) (*config, error) {
+func loadConfig(configPath, envPath, backendName string) (*config, error) {
 	file := defaultConfig()
 	if err := readYAML(configPath, &file); err != nil {
 		return nil, err
@@ -103,43 +133,50 @@ func loadConfig(configPath, envPath string) (*config, error) {
 	if err != nil {
 		return nil, err
 	}
+	backend, err := file.selectBackend(backendName, env)
+	if err != nil {
+		return nil, err
+	}
 	cfg := &config{
-		ClickHouse: clickhouse.Config{
-			Addr:     cmp.Or(env.get("MCP__CLICKHOUSE__URL", "CLICKHOUSE_URL"), file.ClickHouse.URL),
-			Username: cmp.Or(env.get("MCP__CLICKHOUSE__USERNAME", "CLICKHOUSE_USERNAME"), file.ClickHouse.Username),
-			Password: cmp.Or(env.get("MCP__CLICKHOUSE__PASSWORD", "CLICKHOUSE_PASSWORD"), file.ClickHouse.Password),
-			Database: cmp.Or(env.get("MCP__CLICKHOUSE__DATABASE", "CLICKHOUSE_DATABASE"), file.ClickHouse.Database),
-		},
-		HTTPHost: cmp.Or(env.get("MCP__SERVER__HOST"), file.Server.Host, "127.0.0.1"),
-		Mgmt:     file.Mgmt,
+		ClickHouse: backend.connection,
+		Backend:    backendName,
+		HTTPHost:   cmp.Or(env.get("MCP__SERVER__HOST"), file.Server.Host, "127.0.0.1"),
+		Mgmt:       file.Mgmt,
 	}
-	if cfg.ClickHouse.Addr == "" {
-		return nil, errors.New("CLICKHOUSE_URL is required")
+	queryKey := func(key string) string {
+		if backendName != "" {
+			return "backends." + backendName + "." + key
+		}
+		return "MCP_" + strings.ToUpper(key)
 	}
-	settings := file.MCPServer
-	timeout := cmp.Or(env.get("MCP__MCPSERVER__QUERY_TIMEOUT", "MCP__QUERY_TIMEOUT", "MCP_QUERY_TIMEOUT"), *settings.QueryTimeout)
+	settings := backend.query
+	timeout := cmp.Or(backend.queryEnv(env, "QUERY_TIMEOUT"), *settings.QueryTimeout)
 	cfg.ClickHouse.QueryTimeout, err = time.ParseDuration(timeout)
 	if err != nil {
-		return nil, fmt.Errorf("MCP_QUERY_TIMEOUT: %w", err)
+		return nil, fmt.Errorf("%s: %w", queryKey("query_timeout"), err)
 	}
 	if cfg.ClickHouse.QueryTimeout <= 0 {
-		return nil, errors.New("MCP_QUERY_TIMEOUT must be positive")
+		return nil, fmt.Errorf("%s must be positive", queryKey("query_timeout"))
 	}
-	maxRows := cmp.Or(env.get("MCP__MCPSERVER__MAX_ROWS", "MCP__MAX_ROWS", "MCP_MAX_ROWS"), strconv.Itoa(*settings.MaxRows))
+	maxRows := cmp.Or(backend.queryEnv(env, "MAX_ROWS"), strconv.Itoa(*settings.MaxRows))
 	cfg.ClickHouse.MaxRows, err = strconv.Atoi(maxRows)
 	if err != nil {
-		return nil, fmt.Errorf("MCP_MAX_ROWS: %w", err)
+		return nil, fmt.Errorf("%s: %w", queryKey("max_rows"), err)
 	}
 	if cfg.ClickHouse.MaxRows <= 0 {
-		return nil, errors.New("MCP_MAX_ROWS must be positive")
+		return nil, fmt.Errorf("%s must be positive", queryKey("max_rows"))
 	}
-	mode := cmp.Or(env.get("MCP__MCPSERVER__MODE", "MCP__MODE", "MCP_MODE"), *settings.Mode)
+	mode := cmp.Or(backend.queryEnv(env, "MODE"), *settings.Mode)
 	if err := cfg.Mode.UnmarshalText([]byte(mode)); err != nil {
-		return nil, fmt.Errorf("MCP_MODE: %w", err)
+		return nil, fmt.Errorf("%s: %w", queryKey("mode"), err)
 	}
-	logLevel := cmp.Or(env.get("MCP__MCPSERVER__LOG_LEVEL", "MCP__LOG_LEVEL", "MCP_LOG_LEVEL"), *settings.LogLevel)
+	logLevel := cmp.Or(env.get("MCP__MCPSERVER__LOG_LEVEL", "MCP__LOG_LEVEL", "MCP_LOG_LEVEL"), *file.MCPServer.LogLevel)
 	if err := cfg.LogLevel.UnmarshalText([]byte(logLevel)); err != nil {
 		return nil, fmt.Errorf("MCP_LOG_LEVEL: %w", err)
+	}
+	cfg.Verbose, err = strconv.Atoi(cmp.Or(env.get("MCP__LOGGING__LEVEL"), strconv.Itoa(file.Logging.Level)))
+	if err != nil || cfg.Verbose < 0 || cfg.Verbose > 10 {
+		return nil, errors.New("logging.level must be between 0 and 10")
 	}
 	cfg.Mgmt.Host = cmp.Or(env.get("MCP__MGMT__HOST"), cfg.Mgmt.Host, "127.0.0.1")
 	cfg.Mgmt.Port, err = strconv.Atoi(cmp.Or(env.get("MCP__MGMT__PORT"), strconv.Itoa(cfg.Mgmt.Port)))
@@ -193,15 +230,19 @@ func readYAML(path string, cfg *fileConfig) error {
 	}
 	current, legacy := cfg.MCPServer, document.Legacy
 	cfg.MCPServer = mcpServerConfig{
-		QueryTimeout: cmp.Or(current.QueryTimeout, legacy.QueryTimeout, defaults.QueryTimeout),
-		MaxRows:      cmp.Or(current.MaxRows, legacy.MaxRows, defaults.MaxRows),
-		Mode:         cmp.Or(current.Mode, legacy.Mode, defaults.Mode),
-		LogLevel:     cmp.Or(current.LogLevel, legacy.LogLevel, defaults.LogLevel),
+		Query:    current.Query.withDefaults(legacy.Query).withDefaults(defaults.Query),
+		LogLevel: cmp.Or(current.LogLevel, legacy.LogLevel, defaults.LogLevel),
 	}
 	return nil
 }
 
 type envFile map[string]string
+
+func validEnvKey(key string) bool {
+	return key != "" && strings.IndexFunc(key, func(r rune) bool {
+		return r != '_' && !(r >= 'A' && r <= 'Z') && !(r >= '0' && r <= '9')
+	}) < 0
+}
 
 func (env envFile) get(keys ...string) string {
 	for _, key := range keys {
@@ -234,9 +275,7 @@ func readEnvFile(path string) (envFile, error) {
 			continue
 		}
 		key, value, ok := strings.Cut(entry, "=")
-		if !ok || key == "" || strings.IndexFunc(key, func(r rune) bool {
-			return r != '_' && !(r >= 'A' && r <= 'Z') && !(r >= '0' && r <= '9')
-		}) >= 0 {
+		if !ok || !validEnvKey(key) {
 			return nil, fmt.Errorf("invalid env assignment on line %d", line)
 		}
 		if strings.HasPrefix(value, `"`) {

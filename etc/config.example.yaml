@@ -1,0 +1,46 @@
+# Copy this file to ~/.clickhouse-mcp/config.yaml or pass it with --config.
+server:
+  host: 127.0.0.1
+
+logging:
+  level: 0 # Request and response verbosity. An explicit --verbose flag takes precedence.
+
+mgmt:
+  enabled: true
+  host: 127.0.0.1
+  port: 9991
+
+backends:
+  local:
+    clickhouse_url: localhost:9000
+    # clickhouse_username: default
+    # clickhouse_password: ""
+    # clickhouse_database: default
+    query_timeout: 30s
+    max_rows: 1000
+    mode: readonly
+    # Optional files for HTTPS with a private CA or client certificate.
+    # clickhouse_tls_ca_file: /path/to/ca.pem
+    # clickhouse_tls_client_cert_file: /path/to/client.crt
+    # clickhouse_tls_client_key_file: /path/to/client.key
+
+  # platdev:
+  #   clickhouse_url: jdbc:clickhouse:https://clickhouse-dev.example.com:8443/analytics
+  #   clickhouse_username: analytics_reader
+  #   Set MCP__BACKENDS__PLATDEV__CLICKHOUSE_PASSWORD in your env file.
+  #   clickhouse_database: analytics
+  #   query_timeout: 30s
+  #   max_rows: 1000
+  #   mode: readonly
+
+  # platuat:
+  #   clickhouse_url: jdbc:clickhouse:https://clickhouse-uat.example.com:8443/analytics
+  #   clickhouse_username: analytics_reader
+  #   Set MCP__BACKENDS__PLATUAT__CLICKHOUSE_PASSWORD in your env file.
+  #   clickhouse_database: analytics
+  #   query_timeout: 30s
+  #   max_rows: 1000
+  #   mode: readonly
+
+mcpserver:
+  log_level: info

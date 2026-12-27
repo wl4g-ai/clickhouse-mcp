@@ -96,10 +96,49 @@ def verify(compose, username, password):
         raise RuntimeError("The CLI exchange log is missing from stderr")
     print("PASS: CLI query with GNU-style tool flags")
 
+    verify_backend(compose, username, password)
+
     started = run_mcp("-t", "http", "-p", "18080", "--metrics-port=19991", "-v10", detached=True)
     if started.returncode:
         raise RuntimeError(f"HTTP server failed to start\n{started.stderr}")
     verify_http(compose)
+
+
+def verify_backend(compose, username, password):
+    config_path = "/tmp/clickhouse-mcp-profiles.yaml"
+    env_path = "/tmp/clickhouse-mcp-profiles.env"
+    config = {"backends": {
+        "local": {"clickhouse_url": "localhost:1"},
+        "analytics": {
+            "clickhouse_url": "jdbc:clickhouse:https://localhost",
+            "clickhouse_username": username,
+            "clickhouse_database": "growth",
+            "clickhouse_tls_ca_file": "/opt/e2e/ca.crt",
+            "query_timeout": "10s",
+            "max_rows": 1,
+        },
+    }}
+    for path, content in ((config_path, json.dumps(config)),
+                          (env_path, f"MCP__BACKENDS__ANALYTICS__CLICKHOUSE_PASSWORD={password}\n")):
+        compose("exec", "-T", "clickhouse", "sh", "-c", 'cat > "$1"', "sh", path,
+                input=content, check=True)
+
+    def run_profile(*args):
+        return compose("exec", "-T", "-e", "SSL_CERT_FILE=/dev/null", "-e", "CLICKHOUSE_URL=localhost:1",
+                       "-e", "CLICKHOUSE_USERNAME=legacy", "-e", "CLICKHOUSE_PASSWORD=legacy",
+                       "clickhouse", "/opt/e2e/clickhouse-mcp", "--config", config_path,
+                       "--env-file", env_path, "-t", "cli", "run_query",
+                       "--query=SELECT currentDatabase() AS db, region FROM customer_growth ORDER BY region",
+                       *args, capture_output=True)
+
+    missing = run_profile()
+    if not missing.returncode or "--backend is required" not in missing.stderr:
+        raise RuntimeError(f"A connection should require --backend with profiles\n{missing.stderr}")
+
+    selected = run_profile("--backend", "analytics")
+    if selected.returncode or "| growth | east |" not in selected.stdout or "truncated to 1 rows" not in selected.stdout:
+        raise RuntimeError(f"Backend selection or private CA verification failed\n{selected.stderr}\n{selected.stdout}")
+    print("PASS: explicit backend selection, profile-scoped credentials and query limits, and private CA verification")
 
 
 def verify_http(compose):
