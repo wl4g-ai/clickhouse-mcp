@@ -97,6 +97,7 @@ Restart Claude and ask: "What databases are on this ClickHouse?"
 | `--metrics-port` | Management port override. `0` uses `mgmt.port`. |
 | `-c`, `--config` | YAML configuration file |
 | `-E`, `--env-file` | `KEY=VALUE` environment file |
+| `--backend` | Select a connection profile. Required when `backends` are configured. |
 | `-v`, `--verbose` | Request and response logging from `0` to `10` for HTTP, stdio, and CLI |
 | `-V`, `--version` | Print the version and exit |
 | `--print-default-config` | Print the default YAML and exit |
@@ -108,7 +109,20 @@ Exchange logs go to stderr. `-v 0` disables them. Levels `1–3` report the oper
 
 By default, the server reads `~/.clickhouse-mcp/env` and `~/.clickhouse-mcp/config.yaml` if present. On Windows, `~` is `%USERPROFILE%`. Use `--env-file` or `--config` to select a different file. Process environment variables take precedence over the env file, then YAML, then application defaults.
 
-Use `--print-default-config` to see the YAML sections in order: `server`, `mgmt`, `clickhouse`, and `mcpserver`. The `mcpserver` section contains `query_timeout`, `max_rows`, `mode`, and `log_level`. Existing top-level settings with those names still load, with `mcpserver` taking precedence for matching keys. The environment names below work alongside nested overrides such as `MCP__CLICKHOUSE__URL`, `MCP__MGMT__PORT`, and `MCP__MCPSERVER__QUERY_TIMEOUT`.
+Use [the example configuration](etc/config.example.yaml) or `--print-default-config` to get started. Configure each environment under `backends`, then select a profile when you run the command.
+
+```bash
+./clickhouse-mcp --config etc/config.example.yaml --backend local -t cli list_databases
+./clickhouse-mcp --config config.yaml --env-file env --backend platuat
+```
+
+Each process connects to its selected backend. Run separate instances for different environments. HTTP instances can use distinct `--port` and `--metrics-port` values.
+
+Each backend has its own `clickhouse_url`, credentials, database, `query_timeout`, `max_rows`, and `mode`. Defaults are `30s`, `1000`, and `readonly` for query settings. Use profile-scoped environment variables such as `MCP__BACKENDS__PLATUAT__CLICKHOUSE_PASSWORD` for credentials or `MCP__BACKENDS__PLATUAT__QUERY_TIMEOUT` to override YAML. Environment names use uppercase profile names with hyphens replaced by underscores. `logging.level` sets request tracing when `--verbose` is omitted, and `mcpserver.log_level` controls application logs globally.
+
+HTTPS and JDBC HTTPS use normal certificate verification. A profile can supply `clickhouse_tls_ca_file` to trust an additional PEM CA, and `clickhouse_tls_client_cert_file` and `clickhouse_tls_client_key_file` for client authentication. Those paths are optional.
+
+For existing single-connection configurations, omit `backends` and continue using the `clickhouse` section or the environment variables below. Existing YAML query settings under `mcpserver` or at the root still load in this mode.
 
 | Env var | Default | Description |
 |---|---|---|

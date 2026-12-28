@@ -17,6 +17,7 @@ type Config struct {
 	Username     string
 	Password     string
 	Database     string
+	TLS          TLSConfig
 	QueryTimeout time.Duration
 	MaxRows      int
 }
@@ -48,6 +49,9 @@ func (c Config) connectionOptions() (*clickhouse.Options, error) {
 		addr = "http:" + addr
 	}
 	if !jdbc && !strings.HasPrefix(addr, "jdbc:") && !strings.Contains(addr, "://") {
+		if err := c.TLS.applyTo(nil); err != nil {
+			return nil, err
+		}
 		return opts, nil
 	}
 
@@ -83,7 +87,10 @@ func (c Config) connectionOptions() (*clickhouse.Options, error) {
 	if secure {
 		opts.TLS = &tls.Config{MinVersion: tls.VersionTLS12}
 	}
-	if secure && opts.Auth.Password == "" {
+	if err := c.TLS.applyTo(opts.TLS); err != nil {
+		return nil, err
+	}
+	if secure && opts.Auth.Password == "" && len(opts.TLS.Certificates) == 0 {
 		// clickhouse-go otherwise selects client certificate authentication for an empty password.
 		opts.HttpHeaders = map[string]string{"X-ClickHouse-SSL-Certificate-Auth": "off"}
 	}

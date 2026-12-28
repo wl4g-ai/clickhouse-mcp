@@ -23,3 +23,5 @@ GitHub-hosted CI loads the same ClickHouse image from Docker Hub. It also uses `
 The verifier uses `jdbc:clickhouse:https://localhost/growth` with URL credentials and the default JDBC HTTPS port. It checks schema and MergeTree statistics, the seeded regional totals, rejection of a write in read-only mode, and rejection of the server certificate when its CA is absent from the trust store.
 
 It also queries the same fixture through GNU-style CLI arguments and Streamable HTTP, and checks the HTTP management listener.
+
+The backend test selects one of two profiles and verifies that its env-file password, query limit, and private CA apply to the JDBC HTTPS connection.

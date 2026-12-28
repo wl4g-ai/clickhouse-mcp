@@ -23,6 +23,7 @@ type commandOptions struct {
 	metricsPort int
 	configPath  string
 	envPath     string
+	backend     string
 	verbose     int
 }
 
@@ -39,7 +40,7 @@ func newCommand() (*cobra.Command, error) {
 		Example:       "  clickhouse-mcp -t http -p 8080\n  clickhouse-mcp -t cli list\n  clickhouse-mcp -t cli run_query --query='SELECT 1'",
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			if printConfig {
-				data, err := yaml.Marshal(defaultConfig())
+				data, err := yaml.Marshal(defaultProfileConfig())
 				if err != nil {
 					return err
 				}
@@ -57,6 +58,7 @@ func newCommand() (*cobra.Command, error) {
 	flags.IntVar(&opts.metricsPort, "metrics-port", 0, "Override mgmt.port (0 uses config)")
 	flags.StringVarP(&opts.configPath, "config", "c", "", "Runtime YAML configuration file")
 	flags.StringVarP(&opts.envPath, "env-file", "E", "", "KEY=VALUE environment file")
+	flags.StringVar(&opts.backend, "backend", "", "Backend profile (required when backends are configured)")
 	flags.IntVarP(&opts.verbose, "verbose", "v", 0, "Request and response logging verbosity (0–10)")
 	cmd.Flags().BoolP("version", "V", false, "Print version and exit")
 	cmd.Flags().BoolVar(&printConfig, "print-default-config", false, "Print default config.yaml and exit")
@@ -75,7 +77,7 @@ func (opts *commandOptions) serve(cmd *cobra.Command) error {
 		return fmt.Errorf("unknown transport %q (use stdio, http, or cli)", opts.transport)
 	}
 	return opts.withTools(cmd, func(cfg *config, registry *tools.Registry, logger *slog.Logger) error {
-		traffic := requestlog.New(cmd.ErrOrStderr(), opts.verbose)
+		traffic := requestlog.New(cmd.ErrOrStderr(), cfg.Verbose)
 		if opts.transport == "http" {
 			return serveHTTP(cmd.Context(), cfg, registry, logger, traffic, opts.port, opts.metricsPort)
 		}
@@ -90,11 +92,17 @@ func (opts *commandOptions) withTools(cmd *cobra.Command, run func(*config, *too
 	if opts.verbose < 0 || opts.verbose > 10 {
 		return errors.New("verbose must be between 0 and 10")
 	}
-	cfg, err := loadConfig(opts.configPath, opts.envPath)
+	cfg, err := loadConfig(opts.configPath, opts.envPath, opts.backend)
 	if err != nil {
 		return fmt.Errorf("config error: %w", err)
 	}
+	if cmd.Flags().Changed("verbose") {
+		cfg.Verbose = opts.verbose
+	}
 	logger := slog.New(slog.NewJSONHandler(cmd.ErrOrStderr(), &slog.HandlerOptions{Level: cfg.LogLevel}))
+	if cfg.Backend != "" {
+		logger = logger.With("backend", cfg.Backend)
+	}
 	return withRegistry(cmd.Context(), cfg, logger, func(registry *tools.Registry) error {
 		return run(cfg, registry, logger)
 	})
@@ -116,7 +124,7 @@ func (opts *commandOptions) runTool(cmd *cobra.Command, name string, arguments j
 		}
 		return nil
 	}
-	return opts.withTools(cmd, func(_ *config, registry *tools.Registry, _ *slog.Logger) error {
+	return opts.withTools(cmd, func(cfg *config, registry *tools.Registry, _ *slog.Logger) error {
 		tool, _ := registry.Get(name)
 		start := time.Now()
 		result, err := tool.Call(cmd.Context(), arguments)
@@ -128,7 +136,7 @@ func (opts *commandOptions) runTool(cmd *cobra.Command, name string, arguments j
 		if err == nil && result.IsError {
 			err = errors.New(output)
 		}
-		traffic := requestlog.New(cmd.ErrOrStderr(), opts.verbose)
+		traffic := requestlog.New(cmd.ErrOrStderr(), cfg.Verbose)
 		if traffic.Enabled(1) {
 			response := output
 			if err != nil {
